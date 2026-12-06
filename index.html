@@ -51,40 +51,43 @@ const PROF={random:'náhodný',high:'jen vysoké karty',smart:'chytrý, pamatuje
 /* Efekty karet. ctx c: c.me (zasažený), c.shooter, c.dmg (měnitelné),
    c.lose(p,n) c.heal(p,n) c.gain(p,n) c.log(t) c.exile(p,card) c.ask(p,text,[{l,v,s}]) (s = chuť bota) */
 const CARDS={
-1:{name:'Zloděj žetonů',text:'Ty ukradneš 1 ◈ libovolnému hráči. Když ho nikdo nemá → Ty +1 ❤.',async fx(c){
+1:{name:'Zloděj žetonů',text:'Vezmi 1 ◈ libovolnému hráči. Když ho nikdo nemá → Ty +1 ❤.',async fx(c){
  const L=alive().filter(p=>p!==c.me&&p.tok>0);if(!L.length)return c.heal(c.me,1);
  const t=await c.ask(c.me,'Komu ukradneš žeton?',L.map(p=>({l:p.name+' ('+p.tok+')',v:p,s:p.tok})));
  t.tok--;c.me.tok++;c.log(`${c.me.name} ukradl žeton hráči ${t.name}`)}},
-2:{name:'Oběť',text:'Ty můžeš vyloučit tuto kartu (☠). Když ano → Ty +2 ❤.',async fx(c){
+2:{name:'Oběť',text:'Můžeš vyloučit tuto kartu (☠) → Ty +2 ❤.',async fx(c){
  if(await c.ask(c.me,'Vyloučit kartu a vyléčit 2 životy?',[{l:'Ano',v:1,s:c.me.life<7?1:-1},{l:'Ne',v:0,s:0}])){c.me.pl.dead=1;c.heal(c.me,2)}}},
-3:{name:'Výměna',text:'Ty dáš střelci 1 kartu z ruky a vezmeš si jeho náhodnou. Když jeden z vás nemá kartu → střelec -1 ❤.',async fx(c){
+3:{name:'Výměna',text:'Dej střelci 1 kartu z ruky a vyber si 1 jeho kartu z ruky. Když jeden z vás nemá kartu → střelec -1 ❤.',async fx(c){
  const a=c.me.hand,b=c.shooter.hand;if(!a.length||!b.length)return c.lose(c.shooter,1);
- const took=pickR(b),give=await c.ask(c.me,'Kterou kartu dáš střelci?',a.map(x=>copt(x,-x.n)));
+ b.forEach(x=>G.mem[c.me.i].add(x.uid));
+ const took=await c.ask(c.me,'Podívej se na ruku střelce a vyber si 1 kartu',b.map(x=>copt(x,x.n)));
+ const give=await c.ask(c.me,'Kterou kartu ze své ruky dáš střelci?',a.map(x=>copt(x,-x.n)));
  b.splice(b.indexOf(took),1);a.splice(a.indexOf(give),1);a.push(took);b.push(give);G.mem[c.me.i].add(give.uid);c.log('Karty vyměněny')}},
-4:{name:'Volná síla',text:'Příští kolo si Ty zvolíš sílu své karty (0–17), až po rewindech. Efekt karty zůstává.',async fx(c){c.me.next.m4=1}},
-5:{name:'Obchodník',text:'Ty zaplatíš 1 ◈ a vezmeš si 1 svou kartu ze ☠ do ruky. Když nemáš ◈ nebo kartu ve ☠ → Ty +1 ◈.',async fx(c){
+4:{name:'Volná síla',text:'Příští kolo si zvol sílu své karty (0–17), až po rewindech. Efekt karty zůstává.',async fx(c){c.me.next.m4=1}},
+5:{name:'Obchodník',text:'Můžeš zaplatit 1 ◈ → vezmi si 1 svou kartu ze ☠ do ruky. Když nemáš ◈ nebo kartu ve ☠ → Ty +1 ◈.',async fx(c){
  const p=c.me;if(!p.dead.length||!p.tok)return c.gain(p,1);
  if(!await c.ask(p,'Vyměnit žeton za kartu z mrtvého balíčku?',[{l:'Ano',v:1,s:p.tok>2?1:-1},{l:'Ne',v:0,s:0}]))return;
  const k=await c.ask(p,'Kterou kartu?',p.dead.map(x=>copt(x,x.n)));p.tok--;p.dead.splice(p.dead.indexOf(k),1);p.hand.push(k)}},
-6:{name:'Vzkříšení',text:'Ty vrátíš 1 svou kartu ze ☠ do odhozu. Když ji nemáš → střelec -1 ❤.',async fx(c){
+6:{name:'Vzkříšení',text:'Vrať 1 svou kartu ze ☠ do odhozu. Když ji nemáš → střelec -1 ❤.',async fx(c){
  const p=c.me;if(!p.dead.length)return c.lose(c.shooter,1);
  const k=await c.ask(p,'Kterou kartu vezmeš?',p.dead.map(x=>copt(x,x.n)));p.dead.splice(p.dead.indexOf(k),1);p.after=(p.after||[]).concat(k);c.log(p.name+' vrací kartu '+k.n+' do odhozu')}},
-7:{name:'Odhalení',text:'Střelec hraje s odkrytou rukou do konce série.',async fx(c){c.shooter.revealed=1}},
+7:{name:'Odhalení',text:'Střelec ukazuje kartu při odhozu jako první.',async fx(c){c.shooter.first=1}},
 8:{name:'Salva',text:'Když je tvůj poslední odhoz sudý → všichni ostatní -1 ❤. Jinak → střelec -1 ❤.',async fx(c){
  const l=c.me.disc.at(-1);if(l&&l.n%2===0)alive().filter(p=>p!==c.me).forEach(p=>c.lose(p,1));else c.lose(c.shooter,1)}},
-9:{name:'Léčba',text:'Když je tvůj poslední odhoz lichý → Ty +2 ❤. Jinak → Ty +1 ❤.',async fx(c){
- const l=c.me.disc.at(-1);c.heal(c.me,l&&l.n%2?2:1)}},
+9:{name:'Odveta',text:'Příští kolo má tvá karta +3 síly. Když zasáhne → zasažený navíc -1 ❤.',async fx(c){c.me.next.m12=1}},
 10:{name:'Sabotáž',text:'Střelec vyloučí 1 náhodnou kartu ze své ruky (☠). Když ji nemá → střelec -1 ❤.',async fx(c){
  const h=c.shooter.hand;if(!h.length)return c.lose(c.shooter,1);c.exile(c.shooter,pickR(h))}},
 11:{name:'Štít',text:'Ty neztrácíš ❤ z tohoto zásahu. Místo toho → střelec -1 ❤.',async fx(c){c.dmg=0;c.lose(c.shooter,1)}},
-12:{name:'Odveta',text:'Příští kolo má tvá karta +3 síly. Když zasáhne → zasažený navíc -1 ❤.',async fx(c){c.me.next.m12=1}},
-13:{name:'Zásoby',text:'Ty +2 ◈.',async fx(c){c.gain(c.me,2)}},
-14:{name:'Vydírání',text:'Ty vybereš 1 kartu z ruky střelce a střelec ji vyloučí (☠). Když ji nemá → střelec -1 ❤.',async fx(c){
+12:{name:'Zásoby',text:'Ty +2 ◈.',async fx(c){c.gain(c.me,2)}},
+13:{name:'Léčba',text:'Když je tvůj poslední odhoz lichý → Ty +2 ❤. Jinak → Ty +1 ❤.',async fx(c){
+ const l=c.me.disc.at(-1);c.heal(c.me,l&&l.n%2?2:1)}},
+14:{name:'Vydírání',text:'Vyber 1 kartu z ruky střelce, střelec ji vyloučí (☠). Když ji nemá → střelec -1 ❤.',async fx(c){
  const h=c.shooter.hand;if(!h.length)return c.lose(c.shooter,1);
  const k=await c.ask(c.me,'Vyber skrytou kartu střelce k vyloučení',h.map((x,i)=>({l:'Skrytá karta #'+(i+1),v:x,s:rnd(9)})));c.exile(c.shooter,k)}},
-15:{name:'Loupež',text:'Ty vezmeš náhodnou kartu z ruky střelce. Když ji nemá → střelec -2 ❤.',async fx(c){
+15:{name:'Loupež',text:'Vezmi náhodnou kartu z ruky střelce. Když ji nemá → střelec -2 ❤.',async fx(c){
  const h=c.shooter.hand;if(!h.length)return c.lose(c.shooter,2);const k=pickR(h);h.splice(h.indexOf(k),1);c.me.hand.push(k)}},
-16:{name:'Protiúder',text:'Ty neztrácíš ❤. Střelec -2 ❤.',async fx(c){c.dmg=0;c.lose(c.shooter,2)}}};
+16:{name:'Protiúder',text:'Ty neztrácíš ❤. Střelec -2 ❤.',async fx(c){c.dmg=0;c.lose(c.shooter,2)}}
+};
 /* ============ ENGINE ============ */
 let seed=1;const rng=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 const rnd=n=>Math.floor(rng()*n),pickR=a=>a[rnd(a.length)];
@@ -100,7 +103,7 @@ const heal=(p,n)=>{anim.float(p,'+'+n+' ❤','#16a34a');p.life=Math.min(R.maxLif
 const exile=(p,c)=>{const h=p.hand;h.splice(h.indexOf(c),1);p.dead.push(c);log(`${p.name} vylučuje kartu ${c.n}`)};
 function bal(p,s,ps){const L=ps.filter(o=>o!==p).map(str).concat(s).sort((a,b)=>b-a),i=L.indexOf(s);return(i<L.length-1?1:0)-(i>0?1:0)}
 function poolOf(p,o){const all=[...o.hand,...o.draw],A=[...Array(16)].map((_,i)=>i+1);
- if(o.revealed)return o.hand.map(c=>c.n);if(G.series>1)return all.map(c=>c.n);
+ if(o.pl&&o.first)return[o.pl.n+(o.cur.m12?3:0)];if(o.revealed)return o.hand.map(c=>c.n);if(G.series>1)return all.map(c=>c.n);
  const k=all.filter(c=>G.mem[p.i].has(c.uid)).map(c=>c.n);return k.length?k.concat(k,A):A}
 function simScore(p,c){const os=alive().filter(o=>o!==p),pools=os.map(o=>poolOf(p,o));let t=0;
  for(let k=0;k<30;k++){const L=[{p,s:c.n+(p.cur.m12?3:0)}];os.forEach((o,j)=>L.push({p:o,s:pickR(pools[j])}));
@@ -110,8 +113,8 @@ function cardScore(p,x){const f=p.prof;
  if(f==='smart'||f==='hoarder')return simScore(p,x);
  if(f==='low')return -x.n;if(f==='mid')return -Math.abs(x.n-8.5);
  if(f==='cycle')return G.round<=4?x.n:-x.n;
- if(f==='defender')return p.life<=6?({11:20,16:20,2:12,9:10}[x.n]||0)+x.n*.2:x.n;
- if(f==='tokens')return({13:30,5:25,1:20}[x.n]||0)+x.n*.3;
+ if(f==='defender')return p.life<=6?({11:20,16:20,2:12,13:10}[x.n]||0)+x.n*.2:x.n;
+ if(f==='tokens')return({12:30,5:25,1:20}[x.n]||0)+x.n*.3;
  return x.n}
 async function draft(){
  const n=G.ps.length,uid=(()=>{let u=0;return()=>++u})();let cards=[];
@@ -131,7 +134,7 @@ async function draft(){
  if(n===3)await Promise.all(G.ps.map(async p=>{const x=await ask(p,'Zahoď 1 kartu (máš 9)',p.hand.map(c=>copt(c,-c.n)));p.hand.splice(p.hand.indexOf(x),1)}))}
 function startSeries(){G.series++;G.round=0;log(`=== Série ${G.series} ===`);
  alive().forEach(p=>{const c=shuf([...p.hand,...p.draw,...p.disc]);p.hand=c.slice(0,R.handSize);p.draw=c.slice(R.handSize);p.disc=[];
-  p.revealed=0;p.cur={};p.next={};p.tok++;});check()}
+  p.revealed=0;p.first=0;p.cur={};p.next={};if(G.series>1)p.tok++;});check()}
 function check(){const a=alive(),t=G.ps.find(p=>p.alive&&p.tok>=R.winTokens);
  if(t)G.over=`${t.name} vítězí – ${R.winTokens} rewind žetonů!`;else if(a.length<=1)G.over=a.length?`${a[0].name} vítězí – poslední naživu!`:'Remíza – všichni vypadli.'}
 async function hit(sh,t){
@@ -142,9 +145,11 @@ async function hit(sh,t){
 async function playRound(){
  const ps=alive();G.round++;G.revealed=false;G.order=null;log(`— Kolo ${G.round}/${R.rounds} —`);
  ps.forEach(p=>{p.cur=p.next;p.next={};p.pl=null;p.rewound=0;p.bonus=0});
- await Promise.all(ps.filter(p=>p.hand.length).map(async p=>{
-  const c=await ask(p,'Vyber kartu pro toto kolo',p.hand.map(x=>copt(x,cardScore(p,x))));
-  p.hand.splice(p.hand.indexOf(c),1);p.pl=c}));
+ const pickFor=async p=>{const c=await ask(p,'Vyber kartu pro toto kolo',p.hand.map(x=>copt(x,cardScore(p,x))));p.hand.splice(p.hand.indexOf(c),1);p.pl=c};
+ const can=ps.filter(p=>p.hand.length);
+ await Promise.all(can.filter(p=>p.first).map(pickFor));
+ if(can.some(p=>p.first))log('Odkryté karty (karta 7): '+can.filter(p=>p.first&&p.pl).map(p=>`${p.name} ${p.pl.n}`).join(', '));
+ await Promise.all(can.filter(p=>!p.first).map(pickFor));
  G.revealed=true;render();await anim.reveal();let pl=ps.filter(p=>p.pl);log('Karty odhaleny: '+pl.map(p=>`${p.name} ${p.pl.n}`).join(', '));await sleep(500);
  const rw=pl.filter(p=>G.round>=R.minRewindRound&&p.tok>0&&p.disc.length);
  const ch=await Promise.all(rw.map(p=>{const l=p.disc.at(-1);
@@ -274,13 +279,13 @@ function render(){if(G&&G.fast)return;const A=$('app'),err=NERR?`<div class=prom
  const zone=(t,h,c='',x='')=>`<div class="zone ${c}"><div class=zt>${t}</div><div class=zc ${x}>${h||'<span class=m>–</span>'}</div></div>`;
  const pile=n=>n?`<div class=pile>${back()}<span>${n}</span></div>`:'';
  const hc=(c,p)=>{if(!p.local)return cardH(c,'mini');const i=hp?q.opts.findIndex(o=>o.v===c):-1;return cardH(c,i>=0?'pick':'',i>=0?`onclick="pick(${i})"`:'')};
- const board=p=>`<div class="pb ${p.alive?'':'dead'}"><div class=hd><b>${p.name}${p.local?' (ty)':''}</b><span class=m>${p.human?'hráč':PROF[p.prof]}</span><span class="st hp">❤ ${p.life}</span><span class="st tk">◈ ${p.tok}</span>${p.revealed?'<span class=m>👁 ruka odhalena</span>':''}</div>
+ const board=p=>`<div class="pb ${p.alive?'':'dead'}"><div class=hd><b>${p.name}${p.local?' (ty)':''}</b><span class=m>${p.human?'hráč':PROF[p.prof]}</span><span class="st hp">❤ ${p.life}</span><span class="st tk">◈ ${p.tok}</span>${p.first?'<span class=m>👁 hraje první, odkrytě</span>':''}</div>
  <div class=zs>${zone(p.local?'Tvoje ruka':'Ruka',(p.local||p.revealed)?p.hand.map(c=>hc(c,p)).join(''):p.hand.map(()=>back('sm')).join(''),'hand')}
  ${zone('Dobírací',pile(p.draw.length))}${zone('Odhoz (zleva doprava)',p.disc.map(c=>cardH(c,'mini')).join(''),'disc',`data-disc="${p.i}"`)}${zone('Mrtvé',p.dead.map(c=>cardH(c,'mini')).join(''))}</div></div>`;
  const L=G.order||alive().filter(p=>p.pl);
- const slots=L.map((p,i)=>`${i&&G.order?'<div class=ar>→</div>':''}<div class=slot data-p="${p.i}">${p.pl?(G.revealed||p.local?cardH(p.pl):back()):''}<div class=sn>${G.order?`<b>${i+1}.</b> `:''}${p.name}${G.revealed&&p.pl?` · síla <b>${str(p)}</b>`:''}</div></div>`).join('');
+ const slots=L.map((p,i)=>`${i&&G.order?'<div class=ar>→</div>':''}<div class=slot data-p="${p.i}">${p.pl?(G.revealed||p.local||p.first?cardH(p.pl):back()):''}<div class=sn>${G.order?`<b>${i+1}.</b> `:''}${p.name}${G.revealed&&p.pl?` · síla <b>${str(p)}</b>`:''}</div></div>`).join('');
  const wt=Object.values(G.waits).filter(w=>!w.p.local).map(w=>w.p.name);
- const prompt=q?`<div class=prompt><b>${q.text}</b>${hp?'':`<div class=zc>${q.opts.map((o,i)=>o.v&&o.v.uid?cardH(o.v,'pick',`onclick="pick(${i})"`):`<button onclick="pick(${i})">${o.l}</button>`).join('')}</div>`}</div>`:wt.length?`<div class=prompt>Čeká se na: ${wt.join(', ')}</div>`:'';
+ const prompt=q?`<div class=prompt><b>${q.text}</b>${hp?'':`<div class=zc>${q.opts.map((o,i)=>o.t&&o.v&&o.v.uid?cardH(o.v,'pick',`onclick="pick(${i})"`):`<button onclick="pick(${i})">${o.l}</button>`).join('')}</div>`}</div>`:wt.length?`<div class=prompt>Čeká se na: ${wt.join(', ')}</div>`:'';
  const o=G.ps.filter(p=>p!==me),rest=[...o.slice(o.indexOf(o.find(p=>p.i>me.i))>=0?o.findIndex(p=>p.i>me.i):0),...o.slice(0,o.findIndex(p=>p.i>me.i)>0?o.findIndex(p=>p.i>me.i):0)];
  A.innerHTML=`<div class=top><b>Přestřelka V3</b> · série ${G.series||'(draft)'} · kolo ${G.round}/${R.rounds} <button onclick="undo()" ${AS.m.size?'':'disabled'}>↶ Vrátit akci</button> <button onclick="newGame()">Nová hra</button> ${CODE?`<span class=m>místnost ${CODE}</span>`:''}</div>${err}
  ${G.over?`<div class=prompt><b>${G.over}</b></div>`:''}${rest.map(board).join('')}

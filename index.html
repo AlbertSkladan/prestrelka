@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Přestřelka V4.2 – karetní taktická hra</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
 :root{
   --bg:#f8fafc;
@@ -675,75 +676,211 @@ async function run(){await draft();G.cur=null;G.ps.forEach(p=>p.tok=1);G.series=
 /* ============ UI + SÍŤ + MOTIV ============ */
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-function createFallbackDB(){
-  const store=new Map(),allSubs=new Set();
-  let bc=null;
+function createHybridDB(){
+  const store=new Map(),allSubs=new Set(),peers=new Set();
+  let bc=null,peer=null,hostConn=null,isHost=false,roomReady=false,roomFailed=false;
+  const readyWaiters=[];
   try{if(typeof BroadcastChannel!=='undefined')bc=new BroadcastChannel('prestrelka_v4_sync')}catch(e){}
+
   const notify=p=>{allSubs.forEach(fn=>fn(p))};
+  const emitDoc=(p,val)=>{
+    if(!store.has(p))store.set(p,{data:null,subs:new Set()});
+    const st=store.get(p);
+    st.data=val;
+    st.subs.forEach(fn=>fn({exists:!!st.data,data:()=>st.data}));
+    notify(p);
+  };
   const writeLocal=(p,val)=>{
-   try{
-    if(val===null)localStorage.removeItem('ps4_'+p);
-    else localStorage.setItem('ps4_'+p,JSON.stringify(val));
-    if(bc)bc.postMessage({p,val});
-   }catch(e){}
+    try{
+      if(val===null)localStorage.removeItem('ps4_'+p);
+      else localStorage.setItem('ps4_'+p,JSON.stringify(val));
+      if(bc)bc.postMessage({p,val});
+    }catch(e){}
   };
   const readLocal=p=>{
-   try{const raw=localStorage.getItem('ps4_'+p);return raw?JSON.parse(raw):null}catch(e){return null}
+    try{const raw=localStorage.getItem('ps4_'+p);return raw?JSON.parse(raw):null}catch(e){return null}
   };
+  const bcastRemote=(p,val)=>{
+    const msg=JSON.stringify({t:'doc',p,val});
+    peers.forEach(c=>{try{if(c.open)c.send(msg)}catch(e){}});
+  };
+  const applyLocal=(p,val,forwardRemote=true)=>{
+    emitDoc(p,val);
+    writeLocal(p,val);
+    if(forwardRemote&&isHost)bcastRemote(p,val);
+  };
+  const sendToHost=payload=>{
+    if(hostConn&&hostConn.open){
+      try{hostConn.send(JSON.stringify(payload))}catch(e){}
+    }
+  };
+
   if(bc){
-   bc.onmessage=ev=>{
-    const{p,val}=ev.data||{};if(!p)return;
-    if(!store.has(p))store.set(p,{data:null,subs:new Set()});
-    const st=store.get(p);st.data=val;
-    st.subs.forEach(fn=>fn({exists:!!st.data,data:()=>st.data}));notify(p);
-   };
+    bc.onmessage=ev=>{
+      const{p,val}=ev.data||{};if(!p)return;
+      emitDoc(p,val);
+      if(isHost)bcastRemote(p,val);
+    };
   }
+
+  function finishReady(ok){
+    roomReady=ok;roomFailed=!ok;
+    while(readyWaiters.length)readyWaiters.shift()(ok);
+    render();
+  }
+
+  function hostRoom(code){
+    isHost=true;roomReady=true;roomFailed=false;
+    if(typeof Peer==='undefined')return;
+    try{
+      if(peer){try{peer.destroy()}catch(e){}}
+      peer=new Peer('ps4-v4-'+code,{debug:0});
+      peer.on('connection',conn=>{
+        peers.add(conn);
+        conn.on('open',()=>{
+          const entries=[];
+          for(const [k,v] of store.entries())if(v.data!==null)entries.push([k,v.data]);
+          try{conn.send(JSON.stringify({t:'sync',entries}))}catch(e){}
+        });
+        conn.on('data',raw=>{
+          let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
+          if(!msg||msg.t!=='op')return;
+          if(msg.op==='set'){
+            const val=JSON.parse(JSON.stringify(msg.val));
+            applyLocal(msg.p,val,true);
+          }else if(msg.op==='update'){
+            const cur=(readLocal(msg.p)??(store.get(msg.p)&&store.get(msg.p).data))||{};
+            const val=Object.assign({},cur,JSON.parse(JSON.stringify(msg.val)));
+            applyLocal(msg.p,val,true);
+          }else if(msg.op==='delete'){
+            applyLocal(msg.p,null,true);
+          }
+        });
+        conn.on('close',()=>peers.delete(conn));
+        conn.on('error',()=>peers.delete(conn));
+      });
+      peer.on('error',()=>{render()});
+    }catch(e){}
+  }
+
+  function joinRoom(code){
+    isHost=false;
+    const localGame=readLocal('games/'+code);
+    if(localGame){
+      emitDoc('games/'+code,localGame);
+      roomReady=true;roomFailed=false;
+      return Promise.resolve(true);
+    }
+    if(typeof Peer==='undefined'){
+      roomFailed=true;
+      return Promise.resolve(false);
+    }
+    roomReady=false;roomFailed=false;
+    return new Promise(res=>{
+      let settled=false;
+      const done=ok=>{if(settled)return;settled=true;clearTimeout(tmr);finishReady(ok);res(ok)};
+      const tmr=setTimeout(()=>done(false),7000);
+      readyWaiters.push(done);
+      try{
+        if(peer){try{peer.destroy()}catch(e){}}
+        peer=new Peer({debug:0});
+        peer.on('open',()=>{
+          const conn=peer.connect('ps4-v4-'+code,{reliable:true});
+          hostConn=conn;
+          conn.on('data',raw=>{
+            let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
+            if(!msg)return;
+            if(msg.t==='sync'&&Array.isArray(msg.entries)){
+              msg.entries.forEach(([p,val])=>{emitDoc(p,val);writeLocal(p,val)});
+              done(msg.entries.some(([p])=>p==='games/'+code));
+            }else if(msg.t==='doc'){
+              emitDoc(msg.p,msg.val);
+              writeLocal(msg.p,msg.val);
+            }
+          });
+          conn.on('error',()=>done(false));
+          conn.on('close',()=>{if(!settled)done(false)});
+        });
+        peer.on('error',()=>done(false));
+      }catch(e){done(false)}
+    });
+  }
+
   return{
-   _doc(p){
-    if(!store.has(p))store.set(p,{data:readLocal(p),subs:new Set()});
-    const st=store.get(p);
-    if(st.data===null)st.data=readLocal(p);
-    return{
-     async get(){const d=readLocal(p)??st.data;st.data=d;return{exists:!!d,data:()=>d}},
-     async set(v){st.data=JSON.parse(JSON.stringify(v));writeLocal(p,st.data);st.subs.forEach(fn=>fn({exists:true,data:()=>st.data}));notify(p)},
-     async update(v){const cur=(readLocal(p)??st.data)||{};st.data=Object.assign({},cur,JSON.parse(JSON.stringify(v)));writeLocal(p,st.data);st.subs.forEach(fn=>fn({exists:!!st.data,data:()=>st.data}));notify(p)},
-     async delete(){st.data=null;writeLocal(p,null);st.subs.forEach(fn=>fn({exists:false,data:()=>null}));notify(p)},
-     onSnapshot(fn){st.subs.add(fn);const d=readLocal(p)??st.data;st.data=d;fn({exists:!!d,data:()=>d});return()=>st.subs.delete(fn)}
-    };
-   },
-   doc(p){return this._doc(p)},
-   collection(p){
-    const scan=()=>{
-     const seen=new Map();
-     for(const [k,v] of store.entries()){
-      if(k.startsWith(p+'/')&&k.slice(p.length+1).indexOf('/')===-1&&v.data)seen.set(k.slice(p.length+1),v.data);
-     }
-     try{
-      for(let i=0;i<localStorage.length;i++){
-       const lk=localStorage.key(i);
-       if(lk&&lk.startsWith('ps4_'+p+'/')){
-        const sub=lk.slice(('ps4_'+p+'/').length);
-        if(sub.indexOf('/')===-1){const val=JSON.parse(localStorage.getItem(lk));if(val)seen.set(sub,val)}
-       }
-      }
-     }catch(e){}
-     return[...seen.entries()].map(([id,data])=>({id,data:()=>data}));
-    };
-    return{
-     async get(){return{docs:scan()}},
-     onSnapshot(fn){
-      const emit=()=>fn({docs:scan()});
-      emit();
-      const watcher=changed=>{if(changed.startsWith(p+'/'))emit()};
-      allSubs.add(watcher);
-      return()=>allSubs.delete(watcher);
-     }
-    };
-   }
+    isFallback:true,
+    hostRoom,
+    joinRoom,
+    status(){return{isHost,roomReady,roomFailed,peerCount:peers.size,hasPeer:typeof Peer!=='undefined'}},
+    _doc(p){
+      if(!store.has(p))store.set(p,{data:readLocal(p),subs:new Set()});
+      const st=store.get(p);
+      if(st.data===null)st.data=readLocal(p);
+      return{
+        async get(){const d=readLocal(p)??st.data;st.data=d;return{exists:!!d,data:()=>d}},
+        async set(v){
+          const val=JSON.parse(JSON.stringify(v));
+          applyLocal(p,val,true);
+          if(!isHost)sendToHost({t:'op',op:'set',p,val});
+        },
+        async update(v){
+          const cur=(readLocal(p)??st.data)||{};
+          const val=Object.assign({},cur,JSON.parse(JSON.stringify(v)));
+          applyLocal(p,val,true);
+          if(!isHost)sendToHost({t:'op',op:'update',p,val});
+        },
+        async delete(){
+          applyLocal(p,null,true);
+          if(!isHost)sendToHost({t:'op',op:'delete',p});
+        },
+        onSnapshot(fn){
+          st.subs.add(fn);
+          const d=readLocal(p)??st.data;st.data=d;
+          fn({exists:!!d,data:()=>d});
+          return()=>st.subs.delete(fn);
+        }
+      };
+    },
+    doc(p){return this._doc(p)},
+    collection(p){
+      const scan=()=>{
+        const seen=new Map();
+        for(const [k,v] of store.entries()){
+          if(k.startsWith(p+'/')&&k.slice(p.length+1).indexOf('/')===-1&&v.data)seen.set(k.slice(p.length+1),v.data);
+        }
+        try{
+          for(let i=0;i<localStorage.length;i++){
+            const lk=localStorage.key(i);
+            if(lk&&lk.startsWith('ps4_'+p+'/')){
+              const sub=lk.slice(('ps4_'+p+'/').length);
+              if(sub.indexOf('/')===-1){const val=JSON.parse(localStorage.getItem(lk));if(val)seen.set(sub,val)}
+            }
+          }
+        }catch(e){}
+        return[...seen.entries()].map(([id,data])=>({id,data:()=>data}));
+      };
+      return{
+        async get(){return{docs:scan()}},
+        onSnapshot(fn){
+          const emit=()=>fn({docs:scan()});
+          emit();
+          const watcher=changed=>{if(changed.startsWith(p+'/'))emit()};
+          allSubs.add(watcher);
+          return()=>allSubs.delete(watcher);
+        }
+      };
+    }
   };
 }
 
-let DB=createFallbackDB(),UID='u_'+Math.random().toString(36).slice(2,8),CODE=null,GD=null,EP=null,CFG=null,PL=[],V='setup',NERR='',PV_LOCK=false,watching=0;
+function getTabUid(){
+  try{
+    let u=sessionStorage.getItem('ps4_tab_uid');
+    if(!u){u='u_'+Math.random().toString(36).slice(2,8);sessionStorage.setItem('ps4_tab_uid',u)}
+    return u;
+  }catch(e){return'u_'+Math.random().toString(36).slice(2,8)}
+}
+
+let DB=createHybridDB(),UID=getTabUid(),CODE=null,GD=null,EP=null,CFG=null,PL=[],V='setup',NERR='',PV_LOCK=false,watching=0,JOIN_CODE='',COPIED=false;
 
 function toggleTheme(){
   const cur=document.documentElement.getAttribute('data-theme');
@@ -760,12 +897,18 @@ function toggleTheme(){
   }catch(e){document.documentElement.setAttribute('data-theme','light')}
 })();
 
-function getHashCode(){try{return(location.hash||'').slice(1)||null}catch(e){return null}}
+function getHashCode(){try{return(location.hash||'').replace(/^#/,'').trim()||null}catch(e){return null}}
 function setHashCode(c){try{if(c)location.hash=c;else history.replaceState(null,'',location.pathname+location.search)}catch(e){try{location.hash=c||''}catch(e2){}}}
+
+function copyInvite(){
+  const inp=$('invite-url');if(!inp)return;
+  inp.focus();inp.select();
+  try{document.execCommand('copy');COPIED=true;render();setTimeout(()=>{COPIED=false;render()},2000)}catch(e){}
+}
 
 function newGame(){
   setHashCode('');
-  G=null;CODE=null;GD=null;EP=null;PL=[];AS.m.clear();V='setup';NERR='';PV_LOCK=false;watching=0;
+  G=null;CODE=null;GD=null;EP=null;PL=[];AS.m.clear();V='setup';NERR='';PV_LOCK=false;watching=0;COPIED=false;
   const pvEl=$('pv');if(pvEl)pvEl.innerHTML='';
   render();
 }
@@ -786,8 +929,22 @@ async function undo(){const ks=[...AS.m.keys()];if(!ks.length)return;const k=Mat
 function startSolo(){CODE=null;AS.m.clear();
  CFG={seed:Math.random()*1e9|0,winTokens:S.winTokens,maxSeries:S.maxSeries,seats:[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>({type:'b',prof:p}))]};begin()}
 async function create(){CODE=Math.random().toString(36).slice(2,7);
+ if(DB.hostRoom)DB.hostRoom(CODE);
  const seats=[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>p=='online'?{type:'h',uid:null}:{type:'b',prof:p})];
  try{await DB.doc('games/'+CODE).set({host:UID,seats,seed:Math.random()*1e9|0,winTokens:S.winTokens,maxSeries:S.maxSeries,epoch:0,status:'lobby'});setHashCode(CODE);watch()}catch(e){netErr(e)}}
+async function connectByCode(rawCode){
+ const c=String(rawCode||'').replace(/^#/,'').trim().toLowerCase();
+ if(!c)return;
+ CODE=c;V='connecting';NERR='';render();
+ if(DB.joinRoom)await DB.joinRoom(CODE);
+ try{
+  const g=await DB.doc('games/'+CODE).get();
+  if(!g.exists)V='nogame';
+  else if(g.data().host===UID||g.data().seats.some(x=>x.uid===UID))watch();
+  else V='join';
+ }catch(e){V='nogame'}
+ render();
+}
 async function join(){try{await DB.doc(`games/${CODE}/players/${UID}`).set({name:S.name,ts:Date.now()});watch()}catch(e){netErr(e)}}
 async function startOnline(){const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts);let n=0;
  const seats=GD.seats.map(s=>s.type==='h'&&!s.uid?(n<j.length?{type:'h',uid:j[n].id,name:j[n++].name}:s):s);
@@ -832,68 +989,102 @@ const cardH=(c,cls='',pickIdx=-1)=>{
 const back=cls=>`<div class="card back ${cls||''}"></div>`;
 
 function pv(n,lock){
-  const pvEl=$('pv');if(!pvEl)return;
-  if(lock){PV_LOCK=true}
-  else if(PV_LOCK){return}
-  if(!n){pvEl.innerHTML='';return}
-  const d=CARDS[n],tp=CARD_TYPE[n]||'';
-  pvEl.innerHTML=`<div class="pv-card" style="border-top:6px solid hsl(${n*22} 72% 48%)">
-    <div class="pv-top"><span class="pv-num">${n}</span><span class="card-tag">${tp}</span></div>
+  const el=$('pv');if(!el)return;
+  if(!lock&&PV_LOCK)return;
+  if(lock){
+    if(PV_LOCK&&el.dataset.n===String(n)){PV_LOCK=false;el.innerHTML='';delete el.dataset.n;return}
+    PV_LOCK=true;
+  }
+  const d=CARDS[n];if(!d)return;
+  el.dataset.n=String(n);
+  el.innerHTML=`<div class="pv-card" style="border-top:6px solid hsl(${n*22} 72% 48%)">
+    <div class="pv-top"><span class="pv-num">${n}</span><span class="card-tag">${CARD_TYPE[n]||''}</span></div>
     <div class="pv-name">${d.name}</div>
     <div class="pv-text">${d.text}</div>
-    ${PV_LOCK?'<span class="pv-close" style="cursor:pointer" onclick="PV_LOCK=false;pv()">✕ Zavřít náhled</span>':''}
+    ${PV_LOCK?'<a href="#" class="pv-close" onclick="event.preventDefault();PV_LOCK=false;$(\'pv\').innerHTML=\'\';delete $(\'pv\').dataset.n">Zavřít náhled ✕</a>':''}
   </div>`;
 }
-function pvLeave(){if(!PV_LOCK){const pvEl=$('pv');if(pvEl)pvEl.innerHTML=''}}
-
-function fmtLogLine(line){
-  let cls='log-line';
-  if(line.startsWith('===')||line.startsWith('—'))cls+=' hdr';
-  else if(line.includes('ztrácí')||line.includes('vyřazen'))cls+=' dmg';
-  else if(line.includes('léčí'))cls+=' heal';
-  else if(line.includes('◈'))cls+=' tok';
-  return `<div class="${cls}">${esc(line)}</div>`;
+function pvLeave(){
+  if(PV_LOCK)return;
+  const el=$('pv');if(el){el.innerHTML='';delete el.dataset.n}
 }
 
-function render(){
- if(G&&G.fast)return;
- const A=$('app');if(!A)return;
- const err=NERR?`<div class="err-banner">${esc(NERR)}</div>`:'';
- const isDark=document.documentElement.getAttribute('data-theme')==='dark';
- const themeBtn=`<button class="ghost" onclick="toggleTheme()" title="Přepnout světlý/tmavý vzhled">${isDark?'☀️ Světlý':'🌙 Tmavý'}</button>`;
+const fmtLogLine=m=>{
+  const s=String(m);
+  let cls='log-line';
+  if(s.startsWith('===')||s.startsWith('—'))cls+=' hdr';
+  else if(s.includes('ztrácí')||s.includes('vyřazen')||s.includes('vylučuje'))cls+=' dmg';
+  else if(s.includes('léčí'))cls+=' heal';
+  else if(s.includes('◈')||s.includes('Rewind'))cls+=' tok';
+  return `<div class="${cls}">${esc(s)}</div>`;
+};
 
- if(!G){
+function render(){
+  const A=$('app');if(!A)return;
+  const isDark=document.documentElement.getAttribute('data-theme')==='dark';
+  const themeBtn=`<button class="ghost" onclick="toggleTheme()" title="Přepnout motiv">${isDark?'☀️ Světlý':'🌙 Tmavý'}</button>`;
+  const err=NERR?`<div class="err-banner">${esc(NERR)}</div>`:'';
+
+  if(!G){
   const nm=`<div class="field"><label>Tvoje jméno ve hře</label><input value="${esc(S.name)}" oninput="S.name=this.value" placeholder="Zadej jméno"></div>`;
-  const lnk=(()=>{try{return location.href.split('#')[0]+'#'+CODE}catch(e){return'#'+CODE}})();
+  const lnk=(()=>{try{const base=location.href.split('#')[0];return base.startsWith('http')?base+'#'+CODE:'#'+CODE}catch(e){return'#'+CODE}})();
+
+  if(V==='connecting')return A.innerHTML=`<div class="setup-wrap">
+    <div class="topbar"><div class="brand"><span class="brand-title">Přestřelka</span><span class="ver-badge">V4.2</span></div>${themeBtn}</div>
+    <div class="setup-card">
+      <div class="setup-header"><div><h1>Připojování k místnosti…</h1><p class="setup-sub">Hledám hostitele místnosti <b>${esc(CODE)}</b> (může to trvat několik sekund).</p></div></div>
+      <button onclick="newGame()">Zrušit</button>
+    </div></div>`;
 
   if(V==='join')return A.innerHTML=`<div class="setup-wrap">
     <div class="topbar"><div class="brand"><span class="brand-title">Přestřelka</span><span class="ver-badge">V4.2</span></div>${themeBtn}</div>
     ${err}
     <div class="setup-card">
-      <div class="setup-header"><div><h1>Připojit se ke hře</h1><p class="setup-sub">Místnost <b>${esc(CODE)}</b></p></div></div>
+      <div class="setup-header"><div><h1>Připojit se ke hře</h1><p class="setup-sub">Místnost <b>${esc(CODE)}</b> nalezena</p></div></div>
       ${nm}
-      <div style="margin-top:16px"><button class="primary" onclick="join()">Připojit se do lobby</button></div>
+      <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="primary" onclick="join()">Připojit se do lobby</button>
+        <button onclick="newGame()">Zpět</button>
+      </div>
     </div></div>`;
 
   if(V==='lobby'){
    const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts),need=GD.seats.filter(s=>s.type==='h'&&!s.uid).length,host=GD.host===UID;
+   const st=DB.status?DB.status():{hasPeer:false,peerCount:0};
    return A.innerHTML=`<div class="setup-wrap">
     <div class="topbar"><div class="brand"><span class="brand-title">Přestřelka</span><span class="ver-badge">V4.2</span></div>${themeBtn}</div>
     ${err}
     <div class="setup-card">
-      <div class="setup-header"><div><h1>Online lobby</h1><p class="setup-sub">Pošli odkaz spoluhráčům a počkej na připojení.</p></div></div>
-      <div class="field"><label>Odkaz pro pozvání hráčů</label><input readonly value="${esc(lnk)}" onclick="this.select()"></div>
-      <p style="margin:14px 0;font-size:13px">Připojeno: <b>${j.map(x=>esc(x.name)).join(', ')||'zatím nikdo'}</b> (potřeba ${need})</p>
+      <div class="setup-header">
+        <div><h1>Online lobby</h1><p class="setup-sub">Kód místnosti: <b>${esc(CODE)}</b> · ${st.hasPeer?'WebRTC propojení připraveno':'Lokální režim prohlížeče'}</p></div>
+        <button onclick="newGame()">Zrušit místnost</button>
+      </div>
+      <div class="field">
+        <label>Odkaz pro pozvání hráčů (pošli kamarádovi)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="invite-url" readonly style="flex:1;min-width:220px" value="${esc(lnk)}" onclick="this.select()">
+          <button onclick="copyInvite()">${COPIED?'✅ Zkopírováno':'📋 Kopírovat odkaz'}</button>
+        </div>
+      </div>
+      <p class="setup-sub" style="margin-top:6px">Pokud spoluhráč otevírá hru bez odkazu, stačí mu na úvodní obrazovce zadat kód místnosti: <b>${esc(CODE)}</b></p>
+      <p style="margin:14px 0;font-size:13px">Připojení hráči: <b>${j.map(x=>esc(x.name)).join(', ')||'zatím nikdo'}</b> (potřeba ${need})</p>
       ${host?`<button class="primary" ${j.length<need?'disabled':''} onclick="startOnline()">Spustit hru</button>`:'<p class="setup-sub">Čeká se na spuštění hostitelem…</p>'}
     </div></div>`;
   }
 
   if(V==='nogame'||V==='full')return A.innerHTML=`<div class="setup-wrap">
     <div class="topbar"><div class="brand"><span class="brand-title">Přestřelka</span><span class="ver-badge">V4.2</span></div>${themeBtn}</div>
-    <div class="setup-card"><h2>${V==='full'?'Hra už běží nebo je plná':'Místnost nenalezena'}</h2><button onclick="newGame()">Zpět na novou hru</button></div></div>`;
+    <div class="setup-card">
+      <h2>${V==='full'?'Hra už běží nebo je plná':'Místnost nenalezena'}</h2>
+      <p class="setup-sub">${V==='full'?'Všechna online místa v této partii jsou již obsazena.':'Hostitel místnosti není aktivní nebo kód místnosti vypršel. Ujisti se, že má hostitel otevřené okno s lobby.'}</p>
+      <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="primary" onclick="connectByCode('${esc(CODE)}')">Zkusit znovu</button>
+        <button onclick="newGame()">Zpět na novou hru</button>
+      </div>
+    </div></div>`;
 
   const opts=(i)=>['online',...Object.keys(PROF)].map(k=>`<option value=${k} ${S.seats[i]==k?'selected':''}>${k=='online'?'Hráč online (odkaz)':PROF[k]}</option>`).join('');
-  const seatDesc=k=>k==='online'?'Sdílený odkaz pro kamaráda v prohlížeči.':(PROF_DESC[k]||'');
+  const seatDesc=k=>k==='online'?'Sdílený odkaz nebo kód místnosti pro spoluhráče.':(PROF_DESC[k]||'');
 
   return A.innerHTML=`<div class="setup-wrap">
     <div class="topbar">
@@ -940,6 +1131,12 @@ function render(){
           ${S.seats.slice(0,S.n-1).includes('online')?'Vytvořit online místnost':'Začít hru'}
         </button>
         <span class="setup-sub">Startovní životy: <b>10 ❤</b> · Startovní žetony: <b>1 ◈</b></span>
+      </div>
+
+      <div class="section-label" style="margin-top:22px;padding-top:14px;border-top:1px solid var(--bd-soft)">3. Připojit se k existující online místnosti</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input style="width:160px;text-transform:lowercase" value="${esc(JOIN_CODE)}" oninput="JOIN_CODE=this.value" placeholder="Kód (např. a1b2c)">
+        <button onclick="connectByCode(JOIN_CODE)">Připojit se kódem</button>
       </div>
     </div>
 
@@ -1090,14 +1287,7 @@ else render();
  }catch(e){}
  const h=getHashCode();
  if(h){
-  CODE=h;
-  try{
-   const g=await DB.doc('games/'+CODE).get();
-   if(!g.exists)V='nogame';
-   else if(g.data().host===UID||g.data().seats.some(x=>x.uid===UID))watch();
-   else V='join';
-  }catch(e){V='join'}
-  render();
+  await connectByCode(h);
  }
 })();
 </script>

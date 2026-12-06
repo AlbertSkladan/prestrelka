@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Přestřelka V3 – simulátor</title>
+<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Přestřelka V4 – simulátor</title>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
 :root{
@@ -171,10 +171,10 @@ const CARDS={
  c.res(`${c.me.name} a ${c.shooter.name} si vyměnili po 1 kartě`);
  c.log(`${c.me.name} vyměnil kartu s hráčem ${c.shooter.name}`,'info');
 }},
-4:{name:'Volná síla',text:'Příští kolo si zvol sílu své karty (0–17), až po rewindech. Efekt karty zůstává.',async fx(c){
+4:{name:'Odveta',text:'Příští kolo má tvá karta +3 síly. Když zasáhne → zasažený navíc -1 ❤.',async fx(c){
  c.me.next.m4=1;
- c.res(`${c.me.name} si příští kolo zvolí libovolnou sílu karty (0–17)`);
- c.log(`${c.me.name} aktivoval Volnou sílu pro příští kolo`,'info');
+ c.res(`${c.me.name} získává pro příští kolo +3 síly a +1 zranění při zásahu`);
+ c.log(`${c.me.name} připravil Odvetu (+3 síly příští kolo)`,'info');
 }},
 5:{name:'Obchodník',text:'Můžeš zaplatit 1 ◈ → vezmi si 1 svou kartu ze ☠ do ruky. Když nemáš ◈ nebo kartu ve ☠ → Ty +1 ◈.',async fx(c){
  const p=c.me;
@@ -195,10 +195,10 @@ const CARDS={
  c.res(`${p.name} vrací kartu ${k.n} · ${CARDS[k.n].name} ze ☠ do odhozu`);
  c.log(`${p.name} vrací kartu ${k.n} ze ☠ do odhozu`,'info');
 }},
-7:{name:'Odveta',text:'Příští kolo má tvá karta +3 síly. Když zasáhne → zasažený navíc -1 ❤.',async fx(c){
- c.me.next.m12=1;
- c.res(`${c.me.name} získává pro příští kolo +3 síly a +1 zranění při zásahu`);
- c.log(`${c.me.name} připravil Odvetu (+3 síly příští kolo)`,'info');
+7:{name:'Volná síla',text:'Příští kolo si zvol sílu své karty (0–17), až po rewindech. Efekt karty zůstává.',async fx(c){
+ c.me.next.m7=1;
+ c.res(`${c.me.name} si příští kolo zvolí libovolnou sílu karty (0–17)`);
+ c.log(`${c.me.name} aktivoval Volnou sílu pro příští kolo`,'info');
 }},
 8:{name:'Salva',text:'Když je tvůj poslední odhoz sudý → všichni ostatní -1 ❤. Jinak → střelec -1 ❤.',async fx(c){
  const l=c.me.disc.at(-1);
@@ -265,7 +265,7 @@ const shuf=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=rnd(i+1);[a[i],a[j
 let G=null,S={n:3,name:'Hráč',seats:['smart','random','high'],names:['Hráč 2','Hráč 3','Hráč 4']};
 const alive=()=>G.ps.filter(p=>p.alive);
 const copt=(c,s)=>({l:c.n+' · '+CARDS[c.n].name,t:CARDS[c.n].text,v:c,s});
-const dc=p=>p.rwc||p.pl,str=p=>dc(p).n+(p.bonus||0)+(p.cur.m12?3:0);
+const dc=p=>p.rwc||p.pl,str=p=>dc(p).n+(p.bonus||0)+(p.cur.m4?3:0);
 
 const setEvent=(type,title,desc,res='')=>{
   if(!G)return;
@@ -305,7 +305,7 @@ function bal(p,s,ps){
 
 function poolOf(p,o){
   const all=[...o.hand,...o.draw],A=[...Array(16)].map((_,i)=>i+1);
-  if(o.pl&&o.first)return[o.pl.n+(o.cur.m12?3:0)];
+  if(o.pl&&o.first)return[o.pl.n+(o.cur.m4?3:0)];
   if(o.revealed)return o.hand.map(c=>c.n);
   if(G.series>1)return all.map(c=>c.n);
   const k=all.filter(c=>G.mem[p.i].has(c.uid)).map(c=>c.n);
@@ -315,7 +315,7 @@ function poolOf(p,o){
 function simScore(p,c){
   const os=alive().filter(o=>o!==p),pools=os.map(o=>poolOf(p,o));let t=0;
   for(let k=0;k<30;k++){
-    const L=[{p,s:c.n+(p.cur.m12?3:0)}];
+    const L=[{p,s:c.n+(p.cur.m4?3:0)}];
     os.forEach((o,j)=>L.push({p:o,s:pickR(pools[j])}));
     L.sort((a,b)=>b.s-a.s);
     const i=L.findIndex(x=>x.p===p);
@@ -396,7 +396,7 @@ async function hit(sh,t){
   const c={
     me:t,
     shooter:sh,
-    dmg:1+(sh.cur.m12?1:0),
+    dmg:1+(sh.cur.m4?1:0),
     lose,heal,exile,ask,log,
     res(txt){effectResult=txt;setEvent('hit',`🎯 ${sh.name} (síla ${str(sh)}) střílí po ${t.name} (síla ${str(t)})`,`Efekt cíle: ${card.n} · ${cardInfo.name} — ${cardInfo.text}`,effectResult)},
     gain:(p,n)=>{
@@ -422,7 +422,7 @@ async function hit(sh,t){
   await cardInfo.fx(c);
 
   if(c.dmg>0){
-    const dmgTxt=`Zásah způsobuje −${c.dmg} ❤ hráči ${t.name}${sh.cur.m12?' (včetně +1 ❤ z Odvety)':''}.`;
+    const dmgTxt=`Zásah způsobuje −${c.dmg} ❤ hráči ${t.name}${sh.cur.m4?' (včetně +1 ❤ z Odvety)':''}.`;
     effectResult=effectResult?`${effectResult} | ${dmgTxt}`:dmgTxt;
     setEvent('hit',`🎯 ${sh.name} (síla ${str(sh)}) → ${t.name} (síla ${str(t)})`,`Efekt: ${card.n} · ${cardInfo.name} — ${cardInfo.text}`,effectResult);
     lose(t,c.dmg);
@@ -485,7 +485,7 @@ async function playRound(){
   if(ch.some(Boolean))await waitStep('step');
 
   for(const p of pl){
-    if(p.cur.m4){
+    if(p.cur.m7){
       setEvent('info','Volná síla',`${p.name} si nyní volí libovolnou sílu své karty (0–17).`);
       p.bonus=await ask(p,'Volná síla: zvol sílu své karty (0–17)',[...Array(18)].map((_,v)=>({l:''+v,v:v-dc(p).n,s:bal(p,v,pl)*10-v*.25})));
       log(`${p.name} nastavil sílu své karty na ${str(p)}`,'info');
@@ -999,8 +999,8 @@ function copyLink(btn){
 
 function playerBadges(p){
   const b=[];
-  if(p.cur?.m12||p.next?.m12)b.push(`<span class="badge warn">+3 síla & +1 ❤ (Odveta)</span>`);
-  if(p.cur?.m4||p.next?.m4)b.push(`<span class="badge warn">Volná síla 0–17</span>`);
+  if(p.cur?.m4||p.next?.m4)b.push(`<span class="badge warn">+3 síla & +1 ❤ (Odveta)</span>`);
+  if(p.cur?.m7||p.next?.m7)b.push(`<span class="badge warn">Volná síla 0–17</span>`);
   if(p.first)b.push(`<span class="badge">👁 Hraje první odkrytě</span>`);
   if(p.revealed)b.push(`<span class="badge">👁 Ruka odhalena</span>`);
   return b.join('');
@@ -1014,21 +1014,21 @@ function render(){
     ensureSeatsLength();
     const nm=`<p>Tvoje jméno: <input value="${esc(S.name)}" oninput="S.name=this.value"></p>`;
     const lnk=location.href.split('#')[0]+'#'+CODE;
-    if(V==='join')return A.innerHTML=`<h1>Přestřelka V3 – připojení ke hře</h1>${err}<div class=box>${nm}<button class=primary onclick="join()">Připojit se ke hře ${esc(CODE)}</button> <button onclick="resetToMenu()">Zpět do menu</button></div>`;
-    if(V==='connecting')return A.innerHTML=`<h1>Přestřelka V3</h1>${err}<div class=box><p>Připojuji se k místnosti <b>${esc(CODE)}</b>…</p><button onclick="resetToMenu()">Zrušit</button></div>`;
+    if(V==='join')return A.innerHTML=`<h1>Přestřelka V4 – připojení ke hře</h1>${err}<div class=box>${nm}<button class=primary onclick="join()">Připojit se ke hře ${esc(CODE)}</button> <button onclick="resetToMenu()">Zpět do menu</button></div>`;
+    if(V==='connecting')return A.innerHTML=`<h1>Přestřelka V4</h1>${err}<div class=box><p>Připojuji se k místnosti <b>${esc(CODE)}</b>…</p><button onclick="resetToMenu()">Zrušit</button></div>`;
     if(V==='lobby'){
       const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts),need=GD.seats.filter(s=>s.type==='h'&&!s.uid).length,host=GD.host===UID;
-      return A.innerHTML=`<h1>Přestřelka V3 – lobby (${esc(CODE)})</h1>${err}<div class=box><p>Pošli kamarádům tento odkaz (otevřou ho bez přihlášení):<div style="display:flex;gap:6px;margin-top:6px"><input readonly style="flex:1" value="${esc(lnk)}" onclick="this.select()"><button onclick="copyLink(this)">Kopírovat odkaz</button></div></p>
+      return A.innerHTML=`<h1>Přestřelka V4 – lobby (${esc(CODE)})</h1>${err}<div class=box><p>Pošli kamarádům tento odkaz (otevřou ho bez přihlášení):<div style="display:flex;gap:6px;margin-top:6px"><input readonly style="flex:1" value="${esc(lnk)}" onclick="this.select()"><button onclick="copyLink(this)">Kopírovat odkaz</button></div></p>
       <p>Připojeno: <b>${j.map(x=>esc(x.name)).join(', ')||'zatím nikdo'}</b> (potřeba ${need})</p>${host?`<button class=primary ${j.length<need?'disabled':''} onclick="startOnline()">Spustit hru</button>`:'<p>Čekej na spuštění hostitelem…</p>'} <button onclick="resetToMenu()">Zrušit</button></div>`;
     }
-    if(V==='nogame'||V==='full')return A.innerHTML=`<h1>Přestřelka V3</h1>${err}<div class=box><p>${V==='full'?'Hra už běží bez tebe nebo je plná.':'Místnost nebyla nalezena.'}</p><button onclick="resetToMenu()">Nová hra</button></div>`;
+    if(V==='nogame'||V==='full')return A.innerHTML=`<h1>Přestřelka V4</h1>${err}<div class=box><p>${V==='full'?'Hra už běží bez tebe nebo je plná.':'Místnost nebyla nalezena.'}</p><button onclick="resetToMenu()">Nová hra</button></div>`;
 
     const p2pOk=peerAvailable();
     const opts=(i)=>['online','local',...Object.keys(PROF)].map(k=>{
       const label=k==='online'?'Hráč online (odkaz)':k==='local'?'Lokální hráč (u tohoto PC)':PROF[k];
       return `<option value=${k} ${S.seats[i]==k?'selected':''} ${k=='online'&&!p2pOk?'disabled':''}>${label}</option>`;
     }).join('');
-    return A.innerHTML=`<h1>Přestřelka V3 – nová hra</h1>${err}<div class=box>${nm}<p>Počet hráčů: <select onchange="S.n=+this.value;ensureSeatsLength();render()">${[2,3,4].map(n=>`<option ${n==S.n?'selected':''}>${n}</option>`)}</select></p>
+    return A.innerHTML=`<h1>Přestřelka V4 – nová hra</h1>${err}<div class=box>${nm}<p>Počet hráčů: <select onchange="S.n=+this.value;ensureSeatsLength();render()">${[2,3,4].map(n=>`<option ${n==S.n?'selected':''}>${n}</option>`)}</select></p>
     ${[...Array(S.n-1)].map((_,i)=>`<p>Místo ${i+2}: <select onchange="S.seats[${i}]=this.value;render()">${opts(i)}</select>${S.seats[i]==='local'?` <input placeholder="Jméno hráče ${i+2}" value="${esc(S.names[i])}" oninput="S.names[${i}]=this.value">`:''}</p>`).join('')}
     <button class=primary onclick="startGameAction()">Začít hru</button><p class=m>${p2pOk?'Online hra funguje přímo přes odkaz (P2P WebRTC) bez registrace.':'Offline režim – můžeš hrát proti botům nebo s kamarády u jednoho PC.'}</p></div>`;
   }
@@ -1113,7 +1113,7 @@ function render(){
   A.innerHTML=`
   <div class=top>
     <div class=top-l>
-      <span class=title>Přestřelka V3</span>
+      <span class=title>Přestřelka V4</span>
       <span class=pill>Série ${G.series||'draft'}</span>
       <span class=pill>Kolo ${G.round}/${R.rounds}</span>
       ${CODE?`<span class=pill>Místnost ${CODE}</span>`:''}

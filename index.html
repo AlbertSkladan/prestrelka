@@ -153,9 +153,9 @@ async function playRound(){
  G.revealed=true;render();await anim.reveal();let pl=ps.filter(p=>p.pl);log('Karty odhaleny: '+pl.map(p=>`${p.name} ${p.pl.n}`).join(', '));await sleep(500);
  const rw=pl.filter(p=>G.round>=R.minRewindRound&&p.tok>0&&p.disc.length);
  const ch=await Promise.all(rw.map(p=>{const l=p.disc.at(-1);
-  return ask(p,`Použít rewind? Místo karty ${p.pl.n} se zahraje ${l.n} · ${CARDS[l.n].name} (žetonů: ${p.tok})`,
+  return ask(p,`Použít rewind? Místo karty ${p.pl.n} se zahraje ${l.n} · ${CARDS[l.n].name} – vybraná karta ${p.pl.n} zůstane v ruce (žetonů: ${p.tok})`,
   [{l:'Nepoužít',v:0,s:0},{l:'Použít rewind',v:1,s:p.prof==='hoarder'||p.prof==='tokens'?-1:p.prof==='smart'?(bal(p,l.n,pl)-bal(p,p.pl.n,pl))*10-4:l.n-p.pl.n-.5}])}));
- rw.forEach((p,i)=>{if(!ch[i])return;p.tok--;const old=p.disc.pop();p.disc.push(p.pl);p.pl=old;p.rewound=1;log(`${p.name} použil rewind → hraje ${old.n}`)});
+ rw.forEach((p,i)=>{if(!ch[i])return;p.tok--;p.rwOrig=p.pl;p.pl=p.disc.at(-1);p.rewound=1;log(`${p.name} použil rewind → hraje ${p.pl.n} (odhoz se nemění)`)});
  for(const p of pl)if(p.cur.m4)p.bonus=await ask(p,'Karta 4: zvol sílu své karty (0–17)',[...Array(18)].map((_,v)=>({l:''+v,v:v-p.pl.n,s:bal(p,v,pl)*10-v*.25})));
  const key=p=>[str(p),...p.disc.slice().reverse().map(c=>c.n)];
  const cmp=(a,b)=>{const x=key(a),y=key(b);for(let i=0;i<Math.max(x.length,y.length);i++){const d=(y[i]||0)-(x[i]||0);if(d)return d}return 0};
@@ -169,7 +169,7 @@ async function playRound(){
  for(let i=0;i<o.length-1;i++)await hit(o[i],o[i+1]);
  if(o.length)await anim.winner(o[0]);
  ps.filter(p=>!p.pl).forEach(p=>{log(`${p.name} nemá kartu`);lose(p,1)});
- const bf2=anim.cap();ps.forEach(p=>{if(p.pl){p.pl.dead?p.dead.push(p.pl):p.disc.push(p.pl);p.pl.dead=0;(p.after||[]).forEach(x=>p.disc.push(x));p.after=[];if(p.draw.length)p.hand.push(p.draw.shift())}
+ const bf2=anim.cap();ps.forEach(p=>{if(p.pl){if(p.rewound){if(p.pl.dead){p.disc.splice(p.disc.lastIndexOf(p.pl),1);p.dead.push(p.pl)}p.hand.push(p.rwOrig);delete bf2[p.i]}else p.pl.dead?p.dead.push(p.pl):p.disc.push(p.pl);p.pl.dead=0;(p.after||[]).forEach(x=>p.disc.push(x));p.after=[];if(p.draw.length)p.hand.push(p.draw.shift())}
   if(p.life<=0){p.alive=false;log(`${p.name} vypadává`)}});
  G.order=null;ps.forEach(p=>p.pl=null);render();await anim.toDisc(bf2);
  check();await sleep(500)}

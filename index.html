@@ -30,10 +30,13 @@ button,select{font:inherit;color:var(--fg);background:var(--cd);border:1px solid
 #pv .card{width:210px;height:290px;padding:8px 10px;box-shadow:0 6px 24px #0006}#pv i{font-size:56px}#pv b{font-size:20px}#pv small{font-size:15px;color:var(--fg);margin-top:8px}
 #fx{position:fixed;left:50%;top:34%;transform:translateX(-50%);z-index:10;pointer-events:none;display:flex;flex-direction:column;gap:6px;align-items:center}.bn{background:var(--cd);border:2px solid var(--ac);border-radius:10px;padding:8px 14px;max-width:340px;text-align:center;box-shadow:0 4px 20px #0005}.fl{position:fixed;font:700 24px system-ui;z-index:11;pointer-events:none}.rk{font-weight:700}input{font:inherit;padding:5px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--cd);color:var(--fg)}button:disabled{opacity:.4;cursor:default}
 </style></head><body><div id="app"></div><div id="pv"></div><div id="fx"></div>
-<script>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
 /* ============ KONFIGURACE PRAVIDEL – upravuj zde ============ */
 const R={startLife:10,maxLife:10,winTokens:7,rounds:8,handSize:4,minRewindRound:2,
-
  dupDecks:{2:1,3:3,4:4},           // počet duplicitních balíčků dle počtu hráčů
  decks:[[1,5,9,13],[2,6,10,14],[3,7,11,15],[4,8,12,16]]}; // 4 tématické balíčky (čísla karet)
 const PROF={random:'náhodný',high:'jen vysoké karty',smart:'chytrý, pamatuje si',hoarder:'chytrý, šetří rewind žetony',low:'jen nízké karty',mid:'střední karty',cycle:'vysoké na začátku série, nízké na konci',defender:'obranář (štíty při nízkém zdraví)',tokens:'sběrač žetonů'};
@@ -82,7 +85,7 @@ let seed=1;const rng=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,
 const rnd=n=>Math.floor(rng()*n),pickR=a=>a[rnd(a.length)];
 const sleep=ms=>{const g=G;return G.fast?Promise.resolve():new Promise(r=>setTimeout(r,ms)).then(()=>g===G?0:new Promise(()=>{}))};
 const shuf=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=rnd(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
-let G=null,S={n:3,prof:['smart','random','high']};
+let G=null,S={n:3,name:'Hráč',seats:['smart','random','high']};
 const alive=()=>G.ps.filter(p=>p.alive);
 const copt=(c,s)=>({l:c.n+' · '+CARDS[c.n].name,t:CARDS[c.n].text,v:c,s});
 const dc=p=>p.rwc||p.pl,str=p=>dc(p).n+(p.bonus||0)+(p.cur.m12?3:0);
@@ -161,44 +164,242 @@ async function run(){await draft();G.cur=null;G.ps.forEach(p=>p.tok=1);G.series=
  while(!G.over){if(G.series>=40){G.over='Remíza – limit sérií';break}startSeries();for(let r=0;r<R.rounds&&!G.over;r++)await playRound();
   if(!G.over)G.ps.forEach(p=>{p.pl=null})}
  G.revealed=true;render()}
-/* ============ UI + SÍŤ ============ */
+
+/* ============ UI + SÍŤ (bez přihlášení, s podporou Firebase multiplayeru) ============ */
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let DB=null,UID=null,CODE=null,GD=null,EP=null,CFG=null,PL=[],V='setup',NERR='';
-S.name='Hráč';S.seats=['smart','random','high'];
-const netErr=e=>{NERR='Chyba sítě/oprávnění: '+(e&&e.message||e)+' (hostitel musí sdílet artefakt s právem přispívat/upravovat)';render()};
-const AS={m:new Map(),put(k,i){this.m.set(k,i);if(DB&&CODE)DB.doc(`games/${CODE}/answers/a${k}`).set({k,i}).catch(netErr);poke()}};
-function poke(){if(!G)return;for(const k of Object.keys(G.waits))if(AS.m.has(+k)){const w=G.waits[k];delete G.waits[k];if(G.prompt&&G.prompt.k==k)G.prompt=null;w.res(AS.m.get(+k))}render()}
+let DB=null,AUTH=null,FB_USER=null,APP_ID='default-app-id',UID=null,CODE=null,GD=null,EP=null,CFG=null,PL=[],V='setup',NERR='';
+
+// Unikátní lokální identita pro každé okno/panel bez jakéhokoliv přihlašování
+function getClientUID(){
+  try {
+    let id = sessionStorage.getItem('prestrelka_uid');
+    if (!id) {
+      id = 'p_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      sessionStorage.setItem('prestrelka_uid', id);
+    }
+    return id;
+  } catch(e) {
+    return 'p_' + Math.random().toString(36).slice(2, 10);
+  }
+}
+UID = getClientUID();
+
+// Pomocné cesty pro Firestore (dodržují pravidlo /artifacts/{appId}/public/data/{collection})
+const gameDocRef = (code) => doc(DB, 'artifacts', APP_ID, 'public', 'data', 'prestrelka_games', code);
+const playersColRef = (code) => collection(DB, 'artifacts', APP_ID, 'public', 'data', `prestrelka_players_${code}`);
+const playerDocRef = (code, uid) => doc(DB, 'artifacts', APP_ID, 'public', 'data', `prestrelka_players_${code}`, uid);
+const answersColRef = (code) => collection(DB, 'artifacts', APP_ID, 'public', 'data', `prestrelka_answers_${code}`);
+const answerDocRef = (code, k) => doc(DB, 'artifacts', APP_ID, 'public', 'data', `prestrelka_answers_${code}`, `a${k}`);
+
+const netErr=e=>{NERR='Chyba sítě: '+(e&&e.message||e);render()};
+const AS={m:new Map(),put(k,i){this.m.set(k,i);if(DB&&FB_USER&&CODE)setDoc(answerDocRef(CODE,k),{k,i}).catch(netErr);poke()}};
+
+function poke(){
+  if(!G)return;
+  for(const k of Object.keys(G.waits)){
+    if(AS.m.has(+k)){
+      const w=G.waits[k];
+      delete G.waits[k];
+      if(G.prompt&&G.prompt.k==k)G.prompt=null;
+      w.res(AS.m.get(+k));
+    }
+  }
+  render();
+}
+
 function ask(p,text,opts){
- if(!p.human){if(p.prof==='random')return pickR(opts).v;const m=Math.max(...opts.map(o=>o.s??0));return pickR(opts.filter(o=>(o.s??0)===m)).v}
- const k=G.ak++;
- return new Promise(res=>{if(AS.m.has(k))return res(opts[AS.m.get(k)].v);G.fast=false;
-  G.waits[k]={p,res:i=>res(opts[i].v)};if(p.local)G.prompt={k,text,opts};render()})}
+  if(!p.human){
+    if(p.prof==='random')return pickR(opts).v;
+    const m=Math.max(...opts.map(o=>o.s??0));
+    return pickR(opts.filter(o=>(o.s??0)===m)).v;
+  }
+  const k=G.ak++;
+  return new Promise(res=>{
+    if(AS.m.has(k))return res(opts[AS.m.get(k)].v);
+    G.fast=false;
+    G.waits[k]={p,res:i=>res(opts[i].v)};
+    if(p.local)G.prompt={k,text,opts};
+    render();
+  });
+}
+
 const pick=i=>AS.put(G.prompt.k,i);
-function begin(){seed=CFG.seed;G={ps:CFG.seats.map((s,i)=>({i,name:esc(s.name||'Bot '+(i+1)),human:s.type==='h',local:s.type==='h'&&s.uid===UID,prof:s.prof,life:R.startLife,tok:0,hand:[],draw:[],disc:[],dead:[],alive:true,revealed:0,cur:{},next:{},pl:null})),
- log:[],mem:CFG.seats.map(()=>new Set()),series:0,round:0,prompt:null,over:null,ak:0,waits:{},fast:AS.m.size>0,order:null};V='game';render();run()}
-async function undo(){const ks=[...AS.m.keys()];if(!ks.length)return;const k=Math.max(...ks);AS.m.delete(k);
- if(DB&&CODE){try{await DB.doc(`games/${CODE}/answers/a${k}`).delete();await DB.doc('games/'+CODE).update({epoch:(GD.epoch||0)+1})}catch(e){netErr(e)}}else begin()}
-function startSolo(){UID=UID||'solo';CODE=null;AS.m.clear();
- CFG={seed:Math.random()*1e9|0,seats:[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>({type:'b',prof:p}))]};begin()}
-async function create(){CODE=Math.random().toString(36).slice(2,7);
- const seats=[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>p=='online'?{type:'h',uid:null}:{type:'b',prof:p})];
- try{await DB.doc('games/'+CODE).set({host:UID,seats,seed:Math.random()*1e9|0,epoch:0,status:'lobby'});location.hash=CODE;watch()}catch(e){netErr(e)}}
-async function join(){try{await DB.doc(`games/${CODE}/players/${UID}`).set({name:S.name,ts:Date.now()});watch()}catch(e){netErr(e)}}
-async function startOnline(){const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts);let n=0;
- const seats=GD.seats.map(s=>s.type==='h'&&!s.uid?(n<j.length?{type:'h',uid:j[n].id,name:j[n++].name}:s):s);
- try{await DB.doc('games/'+CODE).update({seats,status:'play'})}catch(e){netErr(e)}}
+
+function begin(){
+  seed=CFG.seed;
+  G={
+    ps:CFG.seats.map((s,i)=>({
+      i,
+      name:esc(s.name||'Bot '+(i+1)),
+      human:s.type==='h',
+      local:s.type==='h'&&s.uid===UID,
+      prof:s.prof,
+      life:R.startLife,
+      tok:0,hand:[],draw:[],disc:[],dead:[],
+      alive:true,revealed:0,cur:{},next:{},pl:null
+    })),
+    log:[],mem:CFG.seats.map(()=>new Set()),
+    series:0,round:0,prompt:null,over:null,
+    ak:0,waits:{},fast:AS.m.size>0,order:null
+  };
+  V='game';
+  render();
+  run();
+}
+
+async function undo(){
+  const ks=[...AS.m.keys()];
+  if(!ks.length)return;
+  const k=Math.max(...ks);
+  AS.m.delete(k);
+  if(DB&&FB_USER&&CODE){
+    try{
+      await deleteDoc(answerDocRef(CODE,k));
+      await updateDoc(gameDocRef(CODE),{epoch:(GD.epoch||0)+1});
+    }catch(e){netErr(e)}
+  }else{
+    begin();
+  }
+}
+
+function ensureSeatsLength(){
+  while(S.seats.length < S.n - 1) S.seats.push('random');
+}
+
+function startGameAction(){
+  ensureSeatsLength();
+  const activeSeats = S.seats.slice(0, S.n - 1);
+  if(activeSeats.includes('online')){
+    if(!DB || !FB_USER){
+      NERR = 'Online režim se ještě připojuje k serveru nebo není v tomto prohlížeči dostupný. Zkus to za vteřinu znovu, nebo hraj proti botům.';
+      render();
+      return;
+    }
+    create();
+  } else {
+    startSolo();
+  }
+}
+
+function startSolo(){
+  NERR='';
+  CODE=null;
+  AS.m.clear();
+  ensureSeatsLength();
+  CFG={
+    seed:Math.random()*1e9|0,
+    seats:[
+      {type:'h',uid:UID,name:S.name.trim()||'Hráč'},
+      ...S.seats.slice(0,S.n-1).map(p=>({type:'b',prof:p==='online'?'smart':p}))
+    ]
+  };
+  begin();
+}
+
+async function create(){
+  if(!DB||!FB_USER)return;
+  NERR='';
+  CODE=Math.random().toString(36).slice(2,7);
+  ensureSeatsLength();
+  const seats=[
+    {type:'h',uid:UID,name:S.name.trim()||'Hráč'},
+    ...S.seats.slice(0,S.n-1).map(p=>p==='online'?{type:'h',uid:null}:{type:'b',prof:p})
+  ];
+  try{
+    await setDoc(gameDocRef(CODE),{host:UID,seats,seed:Math.random()*1e9|0,epoch:0,status:'lobby'});
+    location.hash=CODE;
+    watch();
+  }catch(e){netErr(e)}
+}
+
+async function join(){
+  if(!DB||!FB_USER||!CODE)return;
+  NERR='';
+  try{
+    await setDoc(playerDocRef(CODE,UID),{name:S.name.trim()||'Hráč',ts:Date.now()});
+    watch();
+  }catch(e){netErr(e)}
+}
+
+async function startOnline(){
+  if(!DB||!FB_USER||!CODE||!GD)return;
+  const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts);
+  let n=0;
+  const seats=GD.seats.map(s=>s.type==='h'&&!s.uid?(n<j.length?{type:'h',uid:j[n].id,name:j[n++].name}:s):s);
+  try{
+    await updateDoc(gameDocRef(CODE),{seats,status:'play'});
+  }catch(e){netErr(e)}
+}
+
 let watching=0;
-function watch(){if(watching++)return;
- DB.collection(`games/${CODE}/players`).onSnapshot(s=>{PL=s.docs.map(d=>({id:d.id,...d.data()}));if(!G)render()},netErr);
- DB.collection(`games/${CODE}/answers`).onSnapshot(s=>{const m=new Map();s.docs.forEach(d=>{const x=d.data();m.set(x.k,x.i)});AS.m=m;poke()},netErr);
- DB.doc('games/'+CODE).onSnapshot(async s=>{if(!s.exists){V='nogame';return render()}GD=s.data();
-  if(GD.status==='lobby'){V='lobby';return render()}
-  if(!GD.seats.some(x=>x.uid===UID)){V='full';return render()}
-  if(!G||GD.epoch!==EP){EP=GD.epoch;CFG=GD;if(G){const r=await DB.collection(`games/${CODE}/answers`).get();AS.m=new Map(r.docs.map(d=>[d.data().k,d.data().i]))}begin()}},netErr)}
-(async()=>{try{DB=await claude.use('db');const u=await claude.use('user');UID=u?await u.id():null}catch(e){}
- if(!UID)DB=null;CODE=location.hash.slice(1)||null;
- if(DB&&CODE){try{const g=await DB.doc('games/'+CODE).get();if(!g.exists)V='nogame';else if(g.data().host===UID||g.data().seats.some(x=>x.uid===UID))watch();else V='join'}catch(e){netErr(e)}}
- render()})();
+function watch(){
+  if(watching++ || !DB || !FB_USER || !CODE)return;
+  onSnapshot(playersColRef(CODE),s=>{
+    PL=s.docs.map(d=>({id:d.id,...d.data()}));
+    if(!G)render();
+  },netErr);
+  onSnapshot(answersColRef(CODE),s=>{
+    const m=new Map();
+    s.docs.forEach(d=>{const x=d.data();m.set(x.k,x.i)});
+    AS.m=m;
+    poke();
+  },netErr);
+  onSnapshot(gameDocRef(CODE),async s=>{
+    if(!s.exists()){V='nogame';return render()}
+    GD=s.data();
+    if(GD.status==='lobby'){V='lobby';return render()}
+    if(!GD.seats.some(x=>x.uid===UID)){V='full';return render()}
+    if(!G||GD.epoch!==EP){
+      EP=GD.epoch;
+      CFG=GD;
+      if(G){
+        const r=await getDocs(answersColRef(CODE));
+        AS.m=new Map(r.docs.map(d=>[d.data().k,d.data().i]));
+      }
+      begin();
+    }
+  },netErr);
+}
+
+// Inicializace Firebase na pozadí (anonymně, bez jakéhokoliv přihlašovacího formuláře)
+(async()=>{
+  try {
+    APP_ID = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+      const firebaseConfig = JSON.parse(__firebase_config);
+      const app = initializeApp(firebaseConfig);
+      AUTH = getAuth(app);
+      DB = getFirestore(app);
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        const cred = await signInWithCustomToken(AUTH, __initial_auth_token);
+        FB_USER = cred.user;
+      } else {
+        const cred = await signInAnonymously(AUTH);
+        FB_USER = cred.user;
+      }
+    }
+  } catch (e) {
+    DB = null;
+    FB_USER = null;
+  }
+
+  CODE = location.hash.slice(1) || null;
+  if (DB && FB_USER && CODE) {
+    try {
+      const g = await getDoc(gameDocRef(CODE));
+      if (!g.exists()) V = 'nogame';
+      else if (g.data().host === UID || g.data().seats.some(x => x.uid === UID)) watch();
+      else V = 'join';
+    } catch (e) {
+      netErr(e);
+    }
+  } else if (CODE && !DB) {
+    V = 'nogame';
+    NERR = 'Online místnost nelze načíst (databáze není k dispozici). Můžeš hrát sólo proti botům.';
+  }
+  render();
+})();
+
 /* --- animace --- */
 const live=()=>G&&!G.fast;
 const anim={
@@ -217,22 +418,41 @@ const anim={
   e.className='fl';e.textContent=t;e.style.cssText=`left:${r.left+r.width/2-20}px;top:${r.top}px;color:${c}`;$('fx').appendChild(e);
   e.animate([{transform:'none',opacity:1},{transform:'translateY(-50px)',opacity:0}],{duration:1500}).finished.then(()=>e.remove())},
  async winner(p){if(!live())return;this.banner('🏆 '+p.name,`Nejsilnější karta kola (síla ${str(p)}) – nikdo na něj nestřílel`);await sleep(1100)}};
+
 /* --- vykreslení --- */
 const cardH=(c,cls='',x='')=>{const d=CARDS[c.n];return `<div class="card ${cls}" style="--h:${c.n*22}" onmouseover="pv(${c.n})" onmouseout="pv()" ${x}><i>${c.n}</i><b>${d.name}</b><small>${d.text}</small></div>`};
 const back=cls=>`<div class="card back ${cls||''}"></div>`;
 function pv(n){$('pv').innerHTML=n?cardH({n}):''}
-function render(){if(G&&G.fast)return;const A=$('app'),err=NERR?`<div class=prompt>${esc(NERR)}</div>`:'';
- if(!G){const nm=`<p>Jméno: <input value="${esc(S.name)}" oninput="S.name=this.value"></p>`;
+
+function copyLink(btn){
+  const inp = btn.previousElementSibling;
+  if(inp){
+    inp.select();
+    inp.setSelectionRange(0, 99999);
+    try { document.execCommand('copy'); btn.textContent = 'Zkopírováno!'; setTimeout(()=>btn.textContent='Kopírovat', 1500); } catch(e) {}
+  }
+}
+
+function render(){
+ if(G&&G.fast)return;
+ const A=$('app'),err=NERR?`<div class=prompt>${esc(NERR)}</div>`:'';
+ if(!G){
+  ensureSeatsLength();
+  const nm=`<p>Jméno: <input value="${esc(S.name)}" oninput="S.name=this.value"></p>`;
   const lnk=location.href.split('#')[0]+'#'+CODE;
-  if(V==='join')return A.innerHTML=`<h1>Přestřelka – připojení</h1>${err}<div class=box>${nm}<button onclick="join()"><b>Připojit se ke hře ${esc(CODE)}</b></button></div>`;
-  if(V==='lobby'){const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts),need=GD.seats.filter(s=>s.type==='h'&&!s.uid).length,host=GD.host===UID;
-   return A.innerHTML=`<h1>Přestřelka – lobby</h1>${err}<div class=box><p>Pošli kamarádům odkaz:<br><input readonly style="width:100%" value="${esc(lnk)}" onclick="this.select()"></p><p class=m>Musí mít k artefaktu přístup s právem přispívat/upravovat.</p>
-   <p>Připojeno: ${j.map(x=>esc(x.name)).join(', ')||'zatím nikdo'} (potřeba ${need})</p>${host?`<button ${j.length<need?'disabled':''} onclick="startOnline()"><b>Spustit hru</b></button>`:'<p>Čekej na spuštění hostitelem…</p>'}</div>`}
-  if(V==='nogame'||V==='full')return A.innerHTML=`<h1>Přestřelka</h1><div class=box>${V==='full'?'Hra už běží bez tebe nebo je plná.':'Hra nenalezena.'}</div>`;
-  const opts=(i)=>['online',...Object.keys(PROF)].map(k=>`<option value=${k} ${S.seats[i]==k?'selected':''} ${k=='online'&&!DB?'disabled':''}>${k=='online'?'Hráč online (odkaz)':PROF[k]}</option>`).join('');
-  return A.innerHTML=`<h1>Přestřelka – nová hra</h1>${err}<div class=box>${nm}<p>Počet hráčů: <select onchange="S.n=+this.value;render()">${[2,3,4].map(n=>`<option ${n==S.n?'selected':''}>${n}</option>`)}</select></p>
-  ${[...Array(S.n-1)].map((_,i)=>`<p>Místo ${i+2}: <select onchange="S.seats[${i}]=this.value">${opts(i)}</select></p>`).join('')}
-  <button onclick="S.seats.slice(0,S.n-1).includes('online')?create():startSolo()"><b>Začít hru</b></button>${DB?'':'<p class=m>Online hra není dostupná (nepřihlášen) – jen solo.</p>'}</div>`}
+  if(V==='join')return A.innerHTML=`<h1>Přestřelka – připojení</h1>${err}<div class=box>${nm}<button onclick="join()"><b>Připojit se ke hře ${esc(CODE)}</b></button> <button onclick="location.hash='';V='setup';render()">Zpět do menu</button></div>`;
+  if(V==='lobby'){
+   const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts),need=GD.seats.filter(s=>s.type==='h'&&!s.uid).length,host=GD.host===UID;
+   return A.innerHTML=`<h1>Přestřelka – lobby</h1>${err}<div class=box><p>Pošli kamarádům odkaz:<br><div style="display:flex;gap:6px;margin-top:4px"><input readonly style="flex:1" value="${esc(lnk)}" onclick="this.select()"><button onclick="copyLink(this)">Kopírovat</button></div></p>
+   <p>Připojeno: ${j.map(x=>esc(x.name)).join(', ')||'zatím nikdo'} (potřeba ${need})</p>${host?`<button ${j.length<need?'disabled':''} onclick="startOnline()"><b>Spustit hru</b></button>`:'<p>Čekej na spuštění hostitelem…</p>'} <button onclick="location.hash='';location.reload()">Zrušit</button></div>`;
+  }
+  if(V==='nogame'||V==='full')return A.innerHTML=`<h1>Přestřelka</h1>${err}<div class=box><p>${V==='full'?'Hra už běží bez tebe nebo je plná.':'Hra nenalezena.'}</p><button onclick="location.hash='';V='setup';NERR='';render()">Nová hra</button></div>`;
+  const onlineReady = Boolean(DB && FB_USER);
+  const opts=(i)=>['online',...Object.keys(PROF)].map(k=>`<option value=${k} ${S.seats[i]==k?'selected':''} ${k=='online'&&!onlineReady?'disabled':''}>${k=='online'?'Hráč online (odkaz)':PROF[k]}</option>`).join('');
+  return A.innerHTML=`<h1>Přestřelka – nová hra</h1>${err}<div class=box>${nm}<p>Počet hráčů: <select onchange="S.n=+this.value;ensureSeatsLength();render()">${[2,3,4].map(n=>`<option ${n==S.n?'selected':''}>${n}</option>`)}</select></p>
+  ${[...Array(S.n-1)].map((_,i)=>`<p>Místo ${i+2}: <select onchange="S.seats[${i}]=this.value;render()">${opts(i)}</select></p>`).join('')}
+  <button onclick="startGameAction()"><b>Začít hru</b></button>${onlineReady?'':'<p class=m>Hraješ bez přihlášení proti botům (online server není v tomto prostředí připojen).</p>'}</div>`;
+ }
  const me=G.ps.find(p=>p.local)||G.ps[0],q=G.prompt,hp=q&&q.opts.every(o=>me.hand.includes(o.v));
  const zone=(t,h,c='',x='')=>`<div class="zone ${c}"><div class=zt>${t}</div><div class=zc ${x}>${h||'<span class=m>–</span>'}</div></div>`;
  const pile=n=>n?`<div class=pile>${back()}<span>${n}</span></div>`:'';
@@ -250,5 +470,8 @@ function render(){if(G&&G.fast)return;const A=$('app'),err=NERR?`<div class=prom
  <div class=arena><div class=zt>Aréna · šipka = střílí po (od nejsilnější karty)</div><div class=slots>${slots}</div>${prompt}<div class=tick>${G.log.slice(-4).join('<br>')}</div></div>
  ${board(me)}
  <details class=box><summary>Celý log a efekty karet</summary><div class=tick>${G.log.join('<br>')}</div><hr><div class=m>Legenda: Ty = hráč, kterého zásah právě aktivoval kartu · střelec = hráč, který tě zasáhl · ❤ život · ◈ rewind žeton · ☠ mrtvé karty · odhoz = vykládací řada</div>${Object.entries(CARDS).map(([n,c])=>`<div><b>${n} ${c.name}</b> – ${c.text}</div>`).join('')}</details>`}
+
+// Zpřístupnění funkcí pro inline HTML události (onclick, oninput, onmouseover, onmouseout)
+Object.assign(window, { S, V, NERR, ensureSeatsLength, startGameAction, join, startOnline, undo, pick, pv, render, copyLink });
 render();
 </script></body></html>

@@ -1001,11 +1001,16 @@ const NET = {
   brokerIdx: 0,
   brokers: [
     'wss://broker.emqx.io:8084/mqtt',
-    'wss://broker.hivemq.com:8884/mqtt'
+    'wss://broker.hivemq.com:8884/mqtt',
+    'wss://test.mosquitto.org:8081/'
   ],
+  joinTimer: null,
+  connTimer: null,
   close() {
     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
-    if (this.ws) { try { this.ws.close(); } catch (_) {} this.ws = null; }
+    if (this.joinTimer) { clearInterval(this.joinTimer); this.joinTimer = null; }
+    if (this.connTimer) { clearTimeout(this.connTimer); this.connTimer = null; }
+    if (this.ws) { const w = this.ws; this.ws = null; try { w.close(); } catch (_) {} }
     if (this.bc) { try { this.bc.close(); } catch (_) {} this.bc = null; }
     this.room = null;
     this.seen.clear();
@@ -1034,6 +1039,11 @@ const NET = {
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
 
+      if (this.connTimer) clearTimeout(this.connTimer);
+      this.connTimer = setTimeout(() => {
+        if (this.ws === ws && ws.readyState !== 1) { try { ws.close(); } catch (_) {} }
+      }, 6000);
+
       const encStr = s => {
         const b = new TextEncoder().encode(s);
         return [b.length >> 8, b.length & 255, ...b];
@@ -1050,6 +1060,9 @@ const NET = {
       };
 
       ws.onopen = () => {
+        if (this.ws !== ws) { try { ws.close(); } catch (_) {} return; }
+        if (this.connTimer) { clearTimeout(this.connTimer); this.connTimer = null; }
+        if (this.pingTimer) clearInterval(this.pingTimer);
         const cid = 'ps4_' + UID + '_' + Math.random().toString(36).slice(2, 6);
         const vh = [0, 4, 77, 81, 84, 84, 4, 2, 0, 30];
         const pl = encStr(cid);
@@ -1092,7 +1105,10 @@ const NET = {
       };
 
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+        if (this.connTimer) { clearTimeout(this.connTimer); this.connTimer = null; }
+        this.ws = null;
         if (this.room === room) {
           this.brokerIdx++;
           setTimeout(openWs, 1200);
@@ -1617,9 +1633,20 @@ function joinOnline(codeInput) {
   AS.clear();
   try { history.replaceState(null, '', '#' + CODE); } catch (_) {}
   NET.connect(CODE);
-  setTimeout(() => {
+  /* join se opakuje, dokud nejsme usazeni u hostitele (WebSocket se může otevřít až za pár sekund) */
+  if (NET.joinTimer) clearInterval(NET.joinTimer);
+  const tryJoin = () => {
+    if (CODE !== c) { clearInterval(NET.joinTimer); NET.joinTimer = null; return; }
+    const seated = GD && GD.seats.some(s => s.type === 'h' && s.uid === UID);
+    if (seated || (GD && (GD.host === UID || GD.status !== 'lobby'))) {
+      clearInterval(NET.joinTimer);
+      NET.joinTimer = null;
+      return;
+    }
     NET.send({ t: 'join', uid: UID, name: S.name });
-  }, 400);
+  };
+  NET.joinTimer = setInterval(tryJoin, 1500);
+  tryJoin();
   V = 'lobby';
   render();
 }

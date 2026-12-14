@@ -676,11 +676,162 @@ async function run(){await draft();G.cur=null;G.ps.forEach(p=>p.tok=1);G.series=
 /* ============ UI + SÍŤ + MOTIV ============ */
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+const ICE_CONFIG={
+  iceCandidatePoolSize:10,
+  iceServers:[
+    {urls:'stun:stun.l.google.com:19302'},
+    {urls:'stun:stun1.l.google.com:19302'},
+    {urls:'stun:stun.cloudflare.com:3478'},
+    {urls:'stun:openrelay.metered.ca:80'},
+    {
+      urls:[
+        'turn:openrelay.metered.ca:80',
+        'turn:openrelay.metered.ca:80?transport=tcp',
+        'turn:openrelay.metered.ca:443',
+        'turn:openrelay.metered.ca:443?transport=tcp',
+        'turns:openrelay.metered.ca:443?transport=tcp'
+      ],
+      username:'openrelayproject',
+      credential:'openrelayproject'
+    }
+  ]
+};
+
+function createWssBus(roomCode,clientId,onMessage,onStateChange){
+  const brokers=[
+    'wss://broker.emqx.io:8084/mqtt',
+    'wss://broker.hivemq.com:8884/mqtt'
+  ];
+  const topic='ps4/v4/'+roomCode+'/bus';
+  let ws=null,closed=false,connected=false,brokerIdx=0,pingTmr=null,retryTmr=null,outQueue=[],rxBuf=new Uint8Array(0);
+
+  const encVarLen=len=>{
+    const out=[];
+    do{let b=len%128;len=Math.floor(len/128);if(len>0)b|=0x80;out.push(b)}while(len>0);
+    return out;
+  };
+  const encStr=s=>{
+    const b=new TextEncoder().encode(s);
+    return[(b.length>>8)&0xff,b.length&0xff,...b];
+  };
+  const pktConnect=()=>{
+    const vh=[0x00,0x04,0x4d,0x51,0x54,0x54,0x04,0x02,0x00,0x3c];
+    const pl=encStr(clientId);
+    return new Uint8Array([0x10,...encVarLen(vh.length+pl.length),...vh,...pl]);
+  };
+  const pktSub=()=>{
+    const vh=[0x00,0x01];
+    const pl=[...encStr(topic),0x00];
+    return new Uint8Array([0x82,...encVarLen(vh.length+pl.length),...vh,...pl]);
+  };
+  const pktPub=txt=>{
+    const t=encStr(topic),p=new TextEncoder().encode(txt);
+    return new Uint8Array([0x30,...encVarLen(t.length+p.length),...t,...p]);
+  };
+
+  function connect(){
+    if(closed)return;
+    clearTimeout(retryTmr);
+    rxBuf=new Uint8Array(0);
+    let sock;
+    try{sock=new WebSocket(brokers[brokerIdx%brokers.length],'mqtt')}catch(e){scheduleNext(true);return}
+    sock.binaryType='arraybuffer';
+    ws=sock;
+    const connGuard=setTimeout(()=>{if(!connected&&ws===sock){try{sock.close()}catch(e){}}},4500);
+
+    sock.onopen=()=>{
+      if(closed||ws!==sock)return;
+      try{sock.send(pktConnect())}catch(e){}
+    };
+    sock.onmessage=ev=>{
+      if(closed||ws!==sock)return;
+      const chunk=new Uint8Array(ev.data);
+      const merged=new Uint8Array(rxBuf.length+chunk.length);
+      merged.set(rxBuf,0);merged.set(chunk,rxBuf.length);
+      rxBuf=merged;
+      while(rxBuf.length>=2){
+        const b0=rxBuf[0],type=b0&0xf0;
+        let mult=1,remLen=0,idx=1,okLen=false;
+        while(idx<rxBuf.length){
+          const b=rxBuf[idx++];
+          remLen+=(b&0x7f)*mult;
+          if((b&0x80)===0){okLen=true;break}
+          mult*=128;
+        }
+        if(!okLen||rxBuf.length<idx+remLen)break;
+        const pkt=rxBuf.subarray(idx,idx+remLen);
+        rxBuf=rxBuf.subarray(idx+remLen);
+        if(type===0x20){
+          clearTimeout(connGuard);
+          connected=true;
+          try{
+            sock.send(pktSub());
+            while(outQueue.length)sock.send(outQueue.shift());
+          }catch(e){}
+          clearInterval(pingTmr);
+          pingTmr=setInterval(()=>{if(connected&&ws===sock){try{sock.send(new Uint8Array([0xc0,0x00]))}catch(e){}}},25000);
+          onStateChange&&onStateChange(true);
+        }else if(type===0x30){
+          const qos=(b0&0x06)>>1;
+          const tLen=(pkt[0]<<8)|pkt[1];
+          let pos=2+tLen;
+          if(qos>0)pos+=2;
+          try{onMessage(new TextDecoder().decode(pkt.subarray(pos)))}catch(e){}
+        }
+      }
+    };
+    sock.onerror=()=>{};
+    sock.onclose=()=>{
+      clearTimeout(connGuard);
+      clearInterval(pingTmr);
+      const wasConn=connected;
+      connected=false;
+      if(wasConn)onStateChange&&onStateChange(false);
+      if(!closed)scheduleNext(!wasConn);
+    };
+  }
+
+  function scheduleNext(switchBroker){
+    if(closed)return;
+    if(switchBroker)brokerIdx=(brokerIdx+1)%brokers.length;
+    clearTimeout(retryTmr);
+    retryTmr=setTimeout(connect,1200);
+  }
+
+  connect();
+
+  return{
+    send(txt){
+      if(closed)return;
+      const frame=pktPub(txt);
+      if(connected&&ws&&ws.readyState===1){try{ws.send(frame);return}catch(e){}}
+      if(outQueue.length>40)outQueue.shift();
+      outQueue.push(frame);
+    },
+    isConnected:()=>connected,
+    close(){
+      closed=true;connected=false;
+      clearTimeout(retryTmr);clearInterval(pingTmr);
+      if(ws){try{ws.close()}catch(e){}}
+      ws=null;outQueue=[];
+    }
+  };
+}
+
 function createHybridDB(){
-  const store=new Map(),allSubs=new Set(),peers=new Set();
-  let bc=null,peer=null,hostConn=null,isHost=false,roomReady=false,roomFailed=false;
+  const store=new Map(),allSubs=new Set(),peers=new Set(),seenMids=new Set();
+  let bc=null,peer=null,hostConn=null,wssBus=null,isHost=false,roomReady=false,roomFailed=false,webrtcOk=false,wssOk=false,msgSeq=0;
   const readyWaiters=[];
   try{if(typeof BroadcastChannel!=='undefined')bc=new BroadcastChannel('prestrelka_v4_sync')}catch(e){}
+
+  const nextMid=()=>UID+':'+(++msgSeq);
+  const markSeen=mid=>{
+    if(!mid)return false;
+    if(seenMids.has(mid))return true;
+    seenMids.add(mid);
+    if(seenMids.size>600){const first=seenMids.values().next().value;seenMids.delete(first)}
+    return false;
+  };
 
   const notify=p=>{allSubs.forEach(fn=>fn(p))};
   const emitDoc=(p,val)=>{
@@ -701,8 +852,11 @@ function createHybridDB(){
     try{const raw=localStorage.getItem('ps4_'+p);return raw?JSON.parse(raw):null}catch(e){return null}
   };
   const bcastRemote=(p,val)=>{
-    const msg=JSON.stringify({t:'doc',p,val});
+    const mid=nextMid();
+    markSeen(mid);
+    const msg=JSON.stringify({t:'doc',p,val,mid});
     peers.forEach(c=>{try{if(c.open)c.send(msg)}catch(e){}});
+    if(wssBus)wssBus.send(msg);
   };
   const applyLocal=(p,val,forwardRemote=true)=>{
     emitDoc(p,val);
@@ -710,9 +864,11 @@ function createHybridDB(){
     if(forwardRemote&&isHost)bcastRemote(p,val);
   };
   const sendToHost=payload=>{
-    if(hostConn&&hostConn.open){
-      try{hostConn.send(JSON.stringify(payload))}catch(e){}
-    }
+    const mid=nextMid();
+    markSeen(mid);
+    const raw=JSON.stringify(Object.assign({},payload,{mid}));
+    if(hostConn&&hostConn.open){try{hostConn.send(raw)}catch(e){}}
+    if(wssBus)wssBus.send(raw);
   };
 
   if(bc){
@@ -729,33 +885,80 @@ function createHybridDB(){
     render();
   }
 
+  function watchIce(conn,onFail){
+    const attach=()=>{
+      const pc=conn&&conn.peerConnection;
+      if(!pc)return;
+      pc.addEventListener('iceconnectionstatechange',()=>{
+        const s=pc.iceConnectionState;
+        if(s==='connected'||s==='completed'){webrtcOk=true;render()}
+        else if(s==='failed'){
+          try{conn.close()}catch(e){}
+          onFail&&onFail();
+          render();
+        }
+      });
+    };
+    attach();
+    setTimeout(attach,150);
+  }
+
+  function handleHostIncoming(raw,replyFn){
+    let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
+    if(!msg)return;
+    if(msg.t==='hello'){
+      const entries=[];
+      for(const [k,v] of store.entries())if(v.data!==null)entries.push([k,v.data]);
+      const syncMsg=JSON.stringify({t:'sync',entries,mid:nextMid()});
+      if(replyFn)replyFn(syncMsg);
+      if(wssBus)wssBus.send(syncMsg);
+      return;
+    }
+    if(msg.t!=='op')return;
+    if(markSeen(msg.mid))return;
+    if(msg.op==='set'){
+      const val=JSON.parse(JSON.stringify(msg.val));
+      applyLocal(msg.p,val,true);
+    }else if(msg.op==='update'){
+      const cur=(readLocal(msg.p)??(store.get(msg.p)&&store.get(msg.p).data))||{};
+      const val=Object.assign({},cur,JSON.parse(JSON.stringify(msg.val)));
+      applyLocal(msg.p,val,true);
+    }else if(msg.op==='delete'){
+      applyLocal(msg.p,null,true);
+    }
+  }
+
+  function closeRoom(){
+    isHost=false;roomReady=false;roomFailed=false;webrtcOk=false;wssOk=false;
+    peers.forEach(c=>{try{c.close()}catch(e){}});
+    peers.clear();
+    if(hostConn){try{hostConn.close()}catch(e){}}
+    hostConn=null;
+    if(peer){try{peer.destroy()}catch(e){}}
+    peer=null;
+    if(wssBus){wssBus.close();wssBus=null}
+  }
+
   function hostRoom(code){
+    closeRoom();
     isHost=true;roomReady=true;roomFailed=false;
+    wssBus=createWssBus(code,'ps4h_'+UID+'_'+Math.random().toString(36).slice(2,6),raw=>{
+      handleHostIncoming(raw,null);
+    },ok=>{wssOk=ok;render()});
+
     if(typeof Peer==='undefined')return;
     try{
-      if(peer){try{peer.destroy()}catch(e){}}
-      peer=new Peer('ps4-v4-'+code,{debug:0});
+      peer=new Peer('ps4-v4-'+code,{debug:0,config:ICE_CONFIG});
       peer.on('connection',conn=>{
         peers.add(conn);
+        watchIce(conn,()=>peers.delete(conn));
         conn.on('open',()=>{
+          webrtcOk=true;render();
           const entries=[];
           for(const [k,v] of store.entries())if(v.data!==null)entries.push([k,v.data]);
-          try{conn.send(JSON.stringify({t:'sync',entries}))}catch(e){}
+          try{conn.send(JSON.stringify({t:'sync',entries,mid:nextMid()}))}catch(e){}
         });
-        conn.on('data',raw=>{
-          let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
-          if(!msg||msg.t!=='op')return;
-          if(msg.op==='set'){
-            const val=JSON.parse(JSON.stringify(msg.val));
-            applyLocal(msg.p,val,true);
-          }else if(msg.op==='update'){
-            const cur=(readLocal(msg.p)??(store.get(msg.p)&&store.get(msg.p).data))||{};
-            const val=Object.assign({},cur,JSON.parse(JSON.stringify(msg.val)));
-            applyLocal(msg.p,val,true);
-          }else if(msg.op==='delete'){
-            applyLocal(msg.p,null,true);
-          }
-        });
+        conn.on('data',raw=>handleHostIncoming(raw,s=>{try{if(conn.open)conn.send(s)}catch(e){}}));
         conn.on('close',()=>peers.delete(conn));
         conn.on('error',()=>peers.delete(conn));
       });
@@ -764,6 +967,7 @@ function createHybridDB(){
   }
 
   function joinRoom(code){
+    closeRoom();
     isHost=false;
     const localGame=readLocal('games/'+code);
     if(localGame){
@@ -771,38 +975,58 @@ function createHybridDB(){
       roomReady=true;roomFailed=false;
       return Promise.resolve(true);
     }
-    if(typeof Peer==='undefined'){
-      roomFailed=true;
-      return Promise.resolve(false);
-    }
     roomReady=false;roomFailed=false;
     return new Promise(res=>{
-      let settled=false;
-      const done=ok=>{if(settled)return;settled=true;clearTimeout(tmr);finishReady(ok);res(ok)};
-      const tmr=setTimeout(()=>done(false),7000);
+      let settled=false,helloTmr=null;
+      const done=ok=>{
+        if(settled)return;
+        settled=true;
+        clearTimeout(tmr);
+        clearInterval(helloTmr);
+        finishReady(ok);
+        res(ok);
+      };
+      const tmr=setTimeout(()=>done(false),9000);
       readyWaiters.push(done);
-      try{
-        if(peer){try{peer.destroy()}catch(e){}}
-        peer=new Peer({debug:0});
-        peer.on('open',()=>{
-          const conn=peer.connect('ps4-v4-'+code,{reliable:true});
-          hostConn=conn;
-          conn.on('data',raw=>{
-            let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
-            if(!msg)return;
-            if(msg.t==='sync'&&Array.isArray(msg.entries)){
-              msg.entries.forEach(([p,val])=>{emitDoc(p,val);writeLocal(p,val)});
-              done(msg.entries.some(([p])=>p==='games/'+code));
-            }else if(msg.t==='doc'){
-              emitDoc(msg.p,msg.val);
-              writeLocal(msg.p,msg.val);
-            }
+
+      const onGuestPacket=raw=>{
+        let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
+        if(!msg)return;
+        if(msg.t==='sync'&&Array.isArray(msg.entries)){
+          msg.entries.forEach(([p,val])=>{emitDoc(p,val);writeLocal(p,val)});
+          if(msg.entries.some(([p])=>p==='games/'+code))done(true);
+        }else if(msg.t==='doc'){
+          if(markSeen(msg.mid))return;
+          emitDoc(msg.p,msg.val);
+          writeLocal(msg.p,msg.val);
+          if(msg.p==='games/'+code&&msg.val)done(true);
+        }
+      };
+
+      const sendHello=()=>{if(wssBus)wssBus.send(JSON.stringify({t:'hello',from:UID,mid:nextMid()}))};
+      wssBus=createWssBus(code,'ps4g_'+UID+'_'+Math.random().toString(36).slice(2,6),onGuestPacket,ok=>{
+        wssOk=ok;
+        if(ok)sendHello();
+        render();
+      });
+      sendHello();
+      helloTmr=setInterval(()=>{if(!settled)sendHello()},1100);
+
+      if(typeof Peer!=='undefined'){
+        try{
+          peer=new Peer({debug:0,config:ICE_CONFIG});
+          peer.on('open',()=>{
+            const conn=peer.connect('ps4-v4-'+code,{reliable:true});
+            hostConn=conn;
+            watchIce(conn,()=>{webrtcOk=false});
+            conn.on('open',()=>{webrtcOk=true;render()});
+            conn.on('data',onGuestPacket);
+            conn.on('error',()=>{webrtcOk=false});
+            conn.on('close',()=>{webrtcOk=false});
           });
-          conn.on('error',()=>done(false));
-          conn.on('close',()=>{if(!settled)done(false)});
-        });
-        peer.on('error',()=>done(false));
-      }catch(e){done(false)}
+          peer.on('error',()=>{webrtcOk=false});
+        }catch(e){}
+      }
     });
   }
 
@@ -810,7 +1034,8 @@ function createHybridDB(){
     isFallback:true,
     hostRoom,
     joinRoom,
-    status(){return{isHost,roomReady,roomFailed,peerCount:peers.size,hasPeer:typeof Peer!=='undefined'}},
+    closeRoom,
+    status(){return{isHost,roomReady,roomFailed,peerCount:peers.size,hasPeer:typeof Peer!=='undefined',webrtcOk,wssOk}},
     _doc(p){
       if(!store.has(p))store.set(p,{data:readLocal(p),subs:new Set()});
       const st=store.get(p);
@@ -907,6 +1132,7 @@ function copyInvite(){
 }
 
 function newGame(){
+  if(DB&&DB.closeRoom)DB.closeRoom();
   setHashCode('');
   G=null;CODE=null;GD=null;EP=null;PL=[];AS.m.clear();V='setup';NERR='';PV_LOCK=false;watching=0;COPIED=false;
   const pvEl=$('pv');if(pvEl)pvEl.innerHTML='';
@@ -1050,13 +1276,14 @@ function render(){
 
   if(V==='lobby'){
    const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts),need=GD.seats.filter(s=>s.type==='h'&&!s.uid).length,host=GD.host===UID;
-   const st=DB.status?DB.status():{hasPeer:false,peerCount:0};
+   const st=DB.status?DB.status():{hasPeer:false,peerCount:0,webrtcOk:false,wssOk:false};
+   const netLabel=st.webrtcOk&&st.wssOk?'WebRTC P2P + WSS Relay aktivní':st.wssOk?'WSS Relay aktivní (port 443)':st.webrtcOk?'WebRTC P2P aktivní':'Připojování k relay serveru…';
    return A.innerHTML=`<div class="setup-wrap">
     <div class="topbar"><div class="brand"><span class="brand-title">Přestřelka</span><span class="ver-badge">V4.2</span></div>${themeBtn}</div>
     ${err}
     <div class="setup-card">
       <div class="setup-header">
-        <div><h1>Online lobby</h1><p class="setup-sub">Kód místnosti: <b>${esc(CODE)}</b> · ${st.hasPeer?'WebRTC propojení připraveno':'Lokální režim prohlížeče'}</p></div>
+        <div><h1>Online lobby</h1><p class="setup-sub">Kód místnosti: <b>${esc(CODE)}</b> · ${netLabel}</p></div>
         <button onclick="newGame()">Zrušit místnost</button>
       </div>
       <div class="field">

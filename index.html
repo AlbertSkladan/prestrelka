@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Přestřelka V4.3 – karetní taktická hra</title>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>window.Peer||document.write('<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"><\/script>')</script>
 <style>
 :root{
   --bg:#f8fafc;
@@ -474,14 +475,14 @@ const CARDS={
 9:{name:'Odhalení',text:'Střelec ukazuje kartu při odhozu jako první.',async fx(c){c.shooter.first=1;c.log(`${c.shooter.name} bude vyloženou kartu ukazovat jako první`)}},
 10:{name:'Sabotáž',text:'Střelec vyloučí 1 náhodnou kartu ze své ruky (☠). Když ji nemá → střelec -1 ❤.',async fx(c){
  const h=c.shooter.hand;if(!h.length)return c.lose(c.shooter,1);c.exile(c.shooter,pickR(h))}},
-11:{name:'Štít',prevent:1,text:'Zabráníš veškerému poškození, které bys toto kolo dostal (včetně tohoto zásahu).',async fx(c){c.me.shield=1;c.log(`${c.me.name} zvedá Štít – do konce kola neztrácí žádné ❤`)}},
+11:{name:'Štít',text:'Zabraňuje veškerému poškození (❤), které bys toto kolo dostal.',async fx(c){c.dmg=0;c.log(`${c.me.name} vykrývá zásah Štítem (chráněn po celé kolo)`)}},
 12:{name:'Zásoby',text:'Ty +2 ◈.',async fx(c){c.gain(c.me,2)}},
 13:{name:'Léčba',text:'Když je tvůj poslední odhoz lichý → Ty +2 ❤. Jinak → Ty +1 ❤.',async fx(c){
  const l=c.me.disc.at(-1);c.heal(c.me,l&&l.n%2?2:1)}},
 14:{name:'Vydírání',text:'Vyber 1 kartu z ruky střelce, střelec ji vyloučí (☠). Když ji nemá → střelec -1 ❤.',async fx(c){
  const h=c.shooter.hand;if(!h.length)return c.lose(c.shooter,1);
  const k=await c.ask(c.me,'Vyber skrytou kartu střelce k vyloučení (☠)',h.map((x,i)=>({l:'Skrytá karta #'+(i+1),v:x,s:rnd(9)})));c.exile(c.shooter,k)}},
-15:{name:'Protiúder',prevent:1,text:'Ty neztrácíš ❤ z tohoto zásahu. Střelec -2 ❤.',async fx(c){c.log(`${c.me.name} vykrývá zásah Protiúderem`);c.lose(c.shooter,2)}},
+15:{name:'Protiúder',text:'Ty neztrácíš ❤. Střelec -2 ❤.',async fx(c){c.dmg=0;c.lose(c.shooter,2)}},
 16:{name:'Loupež',text:'Vezmi náhodnou kartu z ruky střelce. Když ji nemá → střelec -2 ❤.',async fx(c){
  const h=c.shooter.hand;if(!h.length)return c.lose(c.shooter,2);const k=pickR(h);h.splice(h.indexOf(k),1);c.me.hand.push(k);c.log(`${c.me.name} ukradl kartu z ruky hráče ${c.shooter.name}`)}}
 };
@@ -489,8 +490,7 @@ const CARDS={
 /* ============ ENGINE ============ */
 let seed=1;const rng=()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 const rnd=n=>Math.floor(rng()*n),pickR=a=>a[rnd(a.length)];
-let G=null,S={n:3,startLife:10,winTokens:8,maxSeries:12,speed:1,name:'Hráč',seats:['smart','random','high']};
-const clampLife=v=>Math.max(1,Math.min(99,Math.round(+v)||R.startLife));
+let G=null,S={n:3,winTokens:8,maxSeries:12,startLife:10,speed:1,name:'Hráč',seats:['smart','random','high']};
 const spd=()=>typeof S.speed==='number'?S.speed:1;
 const msAdj=ms=>(!G||G.fast||spd()===0)?0:Math.max(40,Math.round(ms/spd()));
 const sleep=ms=>{const d=msAdj(ms);if(!d)return Promise.resolve();const g=G;return new Promise(r=>setTimeout(r,d)).then(()=>g===G?0:new Promise(()=>{}))};
@@ -499,8 +499,14 @@ const alive=()=>G.ps.filter(p=>p.alive);
 const copt=(c,s)=>({l:c.n+' · '+CARDS[c.n].name,t:CARDS[c.n].text,v:c,s,card:1});
 const dc=p=>p.rwc||p.pl,str=p=>dc(p).n+(p.bonus||0)+(p.cur.m4?3:0);
 const log=m=>{if(!G)return;G.log.push(m);render()};
-const lose=(p,n)=>{if(p.shield){anim.float(p,'🛡','#2563eb');return log(`🛡 Štít: ${p.name} neztrácí ${n} ❤`)}anim.float(p,'−'+n+' ❤','#dc2626');p.life-=n;log(`${p.name} ztrácí ${n} ❤ (zbývá ${p.life} ❤)`)};
-const heal=(p,n)=>{anim.float(p,'+'+n+' ❤','#16a34a');p.life=Math.min(G.maxLife,p.life+n);log(`${p.name} léčí +${n} ❤ (má ${p.life} ❤)`)};
+const hasShield=p=>Boolean(p&&p.alive&&p.pl&&dc(p).n===11);
+const lose=(p,n)=>{
+ if(!p.alive||n<=0)return;
+ if(hasShield(p)){anim.float(p,'🛡 0 ❤','#38bdf8');log(`${p.name} vykrývá poškození (−${n} ❤) díky Štítu (11)`);return}
+ anim.float(p,'−'+n+' ❤','#dc2626');p.life-=n;log(`${p.name} ztrácí ${n} ❤ (zbývá ${p.life} ❤)`);
+ if(p.life<=0){p.alive=false;log(`☠ ${p.name} byl vyřazen ze hry`)}
+};
+const heal=(p,n)=>{if(!p.alive||n<=0)return;anim.float(p,'+'+n+' ❤','#16a34a');p.life=Math.min((G&&G.maxLife)||R.maxLife,p.life+n);log(`${p.name} léčí +${n} ❤ (má ${p.life} ❤)`)};
 const exile=(p,c)=>{const h=p.hand,idx=h.indexOf(c);if(idx>=0)h.splice(idx,1);p.dead.push(c);log(`${p.name} vylučuje kartu ${c.n} · ${CARDS[c.n].name} (☠)`)};
 function bal(p,s,ps){const L=ps.filter(o=>o!==p).map(str).concat(s).sort((a,b)=>b-a),i=L.indexOf(s);return(i<L.length-1?1:0)-(i>0?1:0)}
 
@@ -531,7 +537,7 @@ function expectedHitUtility(me,shooter,cardNum,alivePs,rewound=false){
  else if(cardNum===10)val+=0.9;
  else if(cardNum===11){return 0.25}
  else if(cardNum===12){if(!rewound)val+=2.0*tokVal}
- else if(cardNum===13){const l=me.disc.at(-1),ha=(l&&l.n%2===1)?2:1;val+=Math.min(G.maxLife-me.life,ha)*lifeUrg}
+ else if(cardNum===13){const l=me.disc.at(-1),ha=(l&&l.n%2===1)?2:1;val+=Math.min(((G&&G.maxLife)||R.maxLife)-me.life,ha)*lifeUrg}
  else if(cardNum===14)val+=0.95;
  else if(cardNum===15){return 2.0+(shooter.life<=2?2.8:0)}
  else if(cardNum===16)val+=shooter.hand.length?1.15:1.85;
@@ -624,22 +630,19 @@ function check(){const a=alive(),wt=G.winTokens||R.winTokens,t=G.ps.find(p=>p.al
  if(t)G.over=`🏆 ${t.name} vítězí – nasbíral ${wt} žetonů (◈)!`;else if(a.length<=1)G.over=a.length?`🏆 ${a[0].name} vítězí – poslední hráč naživu!`:'Remíza – všichni hráči vypadli.'}
 
 async function hit(sh,t){
- const n=dc(t).n,cd=CARDS[n],dmg=1+(sh.cur.m4?1:0);
- const c={me:t,shooter:sh,dmg,lose,heal,exile,ask,log,
-  gain:(p,k)=>{if(t.rewound)return log('Karta zahrána rewindem – žeton (◈) nezískán');p.tok+=k;log(`${p.name} získává +${k} ◈ (má ${p.tok} ◈)`)}};
- log(`${sh.name} (síla ${str(sh)}) střílí na hráče ${t.name} (síla ${str(t)}, karta ${n} · ${cd.name})`);
- await anim.hit(sh,t);
- /* Zásah se vyhodnocuje PŘED efektem. Výjimkou jsou jen preventivní karty (11, 15), které zásah ruší. */
- if(!(cd.prevent&&t.life>0)){
-  lose(t,dmg);
-  if(t.life<=0){log(`☠ ${t.name} zásah nepřežil – efekt karty ${n} · ${cd.name} se neaktivuje`);await sleep(450);return}
- }
- log(`${t.name} aktivuje efekt ${n} · ${cd.name}`);
- await anim.effect(t);await cd.fx(c);await sleep(450)}
+ if(!t.alive)return;
+ const c={me:t,shooter:sh,dmg:1+(sh.cur.m4?1:0),lose,heal,exile,ask,log,
+  gain:(p,n)=>{if(t.rewound)return log('Karta zahrána rewindem – žeton (◈) nezískán');p.tok+=n;log(`${p.name} získává +${n} ◈ (má ${p.tok} ◈)`)}};
+ const cn=dc(t).n;
+ log(`${sh.name} (síla ${str(sh)}) zasáhl hráče ${t.name} (síla ${str(t)}) → karta ${cn} · ${CARDS[cn].name}`);
+ if(cn===11||cn===15)c.dmg=0;                     /* Štít a Protiúder zásah vykryjí */
+ if(c.dmg>0)lose(t,c.dmg);                        /* 1) nejdřív dopadne střela */
+ if(!t.alive){log(`${t.name} padl dřív, než stihl aktivovat efekt karty ${cn}`);await sleep(450);return}
+ await anim.hit(sh,t);await CARDS[cn].fx(c);await sleep(450)}   /* 2) pak efekt přeživšího */
 
 async function playRound(){
  const ps=alive();G.round++;G.revealed=false;G.order=null;log(`— Kolo ${G.round}/${R.rounds} —`);
- ps.forEach(p=>{p.cur=p.next;p.next={};p.pl=null;p.rwc=null;p.rewound=0;p.bonus=0;p.shield=0});
+ ps.forEach(p=>{p.cur=p.next;p.next={};p.pl=null;p.rwc=null;p.rewound=0;p.bonus=0});
  const pickFor=async p=>{const c=await ask(p,`Kolo ${G.round}/${R.rounds}: vyber kartu z ruky`,p.hand.map(x=>copt(x,cardScore(p,x))));p.hand.splice(p.hand.indexOf(c),1);p.pl=c};
  const can=ps.filter(p=>p.hand.length);
  await Promise.all(can.filter(p=>p.first).map(pickFor));
@@ -663,11 +666,11 @@ async function playRound(){
  log('Pořadí v aréně: '+o.map(p=>`${p.name} (${str(p)})`).join(' → '));
  const bf=anim.cap();G.order=o;render();await anim.flip(bf);
  for(let i=0;i<o.length-1;i++)await hit(o[i],o[i+1]);
- if(o.length)await anim.winner(o[0]);
+ if(o.length&&o[0].alive)await anim.winner(o[0]);
  ps.filter(p=>!p.pl).forEach(p=>{log(`${p.name} neměl kartu k vyložení`);lose(p,1)});
  const bf2=anim.cap();ps.forEach(p=>{if(p.pl){p.pl.dead?p.dead.push(p.pl):p.disc.push(p.pl);p.pl.dead=0;if(p.rwc&&p.rwc.dead){const di=p.disc.indexOf(p.rwc);if(di>=0)p.disc.splice(di,1);p.dead.push(p.rwc);p.rwc.dead=0}(p.after||[]).forEach(x=>p.disc.push(x));p.after=[];if(p.draw.length)p.hand.push(p.draw.shift())}
-  if(p.life<=0){p.alive=false;log(`☠ ${p.name} byl vyřazen ze hry`)}});
- G.order=null;ps.forEach(p=>{p.pl=null;p.shield=0});render();await anim.toDisc(bf2);
+  if(p.alive&&p.life<=0){p.alive=false;log(`☠ ${p.name} byl vyřazen ze hry`)}});
+ G.order=null;ps.forEach(p=>p.pl=null);render();await anim.toDisc(bf2);
  check();await sleep(500)}
 
 function resolveMaxSeries(){
@@ -688,7 +691,6 @@ const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>(
 function createHybridDB(){
   const store=new Map(),allSubs=new Set(),peers=new Set();
   let bc=null,peer=null,hostConn=null,isHost=false,roomReady=false,roomFailed=false;
-  const readyWaiters=[];
   try{if(typeof BroadcastChannel!=='undefined')bc=new BroadcastChannel('prestrelka_v4_sync')}catch(e){}
 
   const notify=p=>{allSubs.forEach(fn=>fn(p))};
@@ -718,11 +720,16 @@ function createHybridDB(){
     writeLocal(p,val);
     if(forwardRemote&&isHost)bcastRemote(p,val);
   };
-  const sendToHost=payload=>{
+  /* operace hráče pro hostitele; když spojení zrovna neběží, počkají ve frontě a odešlou se po (re)synchronizaci */
+  const outbox=new Map(),mine=new Set();   /* mine = dokumenty, které tenhle hráč zapsal (pro dosílání po výpadku) */
+  const trySend=payload=>{
     if(hostConn&&hostConn.open){
-      try{hostConn.send(JSON.stringify(payload))}catch(e){}
+      try{hostConn.send(JSON.stringify(payload));return true}catch(e){}
     }
+    return false;
   };
+  const sendToHost=payload=>{if(!trySend(payload))outbox.set(payload.p,payload)};
+  const flushOutbox=()=>{for(const [k,pl] of [...outbox]){if(trySend(pl))outbox.delete(k)}};
 
   if(bc){
     bc.onmessage=ev=>{
@@ -732,94 +739,241 @@ function createHybridDB(){
     };
   }
 
-  function finishReady(ok){
-    roomReady=ok;roomFailed=!ok;
-    while(readyWaiters.length)readyWaiters.shift()(ok);
-    render();
+  /* ---------- WebRTC (PeerJS) ---------- */
+  const PEER_OPTS={debug:0,config:{iceServers:[
+    {urls:'stun:stun.l.google.com:19302'},
+    {urls:'stun:global.stun.twilio.com:3478'},
+    {urls:['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443','turn:openrelay.metered.ca:443?transport=tcp'],username:'openrelayproject',credential:'openrelayproject'}
+  ]}};
+  /* překreslení jen tam, kde to nerozbije psaní (join formulář) ani běžící hru */
+  const rr=()=>{try{if(!G&&V!=='join'&&V!=='setup')render()}catch(e){}};
+  let hostCode=null,hostPeer=null,hostTimer=null,hostTries=0,link=null,cancelJoin=null;
+
+  /* všechny dokumenty místnosti (paměť + localStorage), aby po obnovení stránky hostiteli nic nechybělo */
+  const collectEntries=code=>{
+    const m=new Map(),pre='games/'+code,inRoom=k=>k===pre||k.startsWith(pre+'/');
+    for(const [k,v] of store.entries())if(v.data!==null&&inRoom(k))m.set(k,v.data);
+    try{
+      for(let i=0;i<localStorage.length;i++){
+        const lk=localStorage.key(i);
+        if(!lk||!lk.startsWith('ps4_'))continue;
+        const k=lk.slice(4);
+        if(inRoom(k)&&!m.has(k)){const val=JSON.parse(localStorage.getItem(lk));if(val!==null)m.set(k,val)}
+      }
+    }catch(e){}
+    return [...m.entries()];
+  };
+
+  /* --- hostitel: peer se po výpadku signalizace sám znovu přihlásí --- */
+  const hostLater=(fn,ms)=>{clearTimeout(hostTimer);hostTimer=setTimeout(fn,ms)};
+  const hostDelay=()=>Math.min(10000,1500*(++hostTries));
+  function startHostPeer(){
+    if(!isHost||!hostCode||typeof Peer==='undefined')return;
+    const code=hostCode;
+    clearTimeout(hostTimer);
+    if(hostPeer){const old=hostPeer;hostPeer=null;try{old.destroy()}catch(e){}}
+    let p;
+    try{p=new Peer('ps4-v4-'+code,PEER_OPTS)}catch(e){hostLater(startHostPeer,hostDelay());return}
+    hostPeer=p;
+    peer=p;
+    const cur=()=>hostPeer===p&&isHost&&hostCode===code;
+    p.on('open',()=>{if(!cur())return;hostTries=0;rr()});
+    p.on('connection',conn=>{
+      if(!cur())return;
+      peers.add(conn);
+      conn.on('open',()=>{
+        try{conn.send(JSON.stringify({t:'sync',entries:collectEntries(code)}))}catch(e){}
+        rr();
+      });
+      conn.on('data',raw=>{
+        let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
+        if(!msg||msg.t!=='op'||typeof msg.p!=='string')return;
+        if(msg.op==='set'){
+          applyLocal(msg.p,JSON.parse(JSON.stringify(msg.val)),true);
+        }else if(msg.op==='update'){
+          const base=(readLocal(msg.p)??(store.get(msg.p)&&store.get(msg.p).data))||{};
+          applyLocal(msg.p,Object.assign({},base,JSON.parse(JSON.stringify(msg.val))),true);
+        }else if(msg.op==='delete'){
+          applyLocal(msg.p,null,true);
+        }
+      });
+      const gone=()=>{peers.delete(conn);rr()};
+      conn.on('close',gone);conn.on('error',gone);
+    });
+    p.on('disconnected',()=>{
+      if(!cur())return;
+      hostLater(()=>{
+        if(!cur())return;
+        try{if(p.destroyed)startHostPeer();else if(p.disconnected)p.reconnect()}catch(e){startHostPeer()}
+      },hostDelay());
+      rr();
+    });
+    p.on('close',()=>{if(!cur())return;hostLater(startHostPeer,hostDelay());rr()});
+    p.on('error',()=>{rr()});
+  }
+  function stopHost(){
+    isHost=false;hostCode=null;clearTimeout(hostTimer);hostTimer=null;
+    peers.forEach(c=>{try{c.close()}catch(e){}});peers.clear();
+    if(hostPeer){const o=hostPeer;hostPeer=null;try{o.destroy()}catch(e){}}
+    if(peer&&!link)peer=null;
+  }
+  function hostRoom(code){
+    stopLink();stopHost();
+    isHost=true;hostCode=code;roomReady=true;roomFailed=false;hostTries=0;
+    startHostPeer();
   }
 
-  function hostRoom(code){
-    isHost=true;roomReady=true;roomFailed=false;
-    if(typeof Peer==='undefined')return;
-    try{
-      if(peer){try{peer.destroy()}catch(e){}}
-      peer=new Peer('ps4-v43-'+code,{debug:0});
-      peer.on('connection',conn=>{
-        peers.add(conn);
-        conn.on('open',()=>{
-          const entries=[];
-          for(const [k,v] of store.entries())if(v.data!==null)entries.push([k,v.data]);
-          try{conn.send(JSON.stringify({t:'sync',entries}))}catch(e){}
-        });
-        conn.on('data',raw=>{
-          let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
-          if(!msg||msg.t!=='op')return;
-          if(msg.op==='set'){
-            const val=JSON.parse(JSON.stringify(msg.val));
-            applyLocal(msg.p,val,true);
-          }else if(msg.op==='update'){
-            const cur=(readLocal(msg.p)??(store.get(msg.p)&&store.get(msg.p).data))||{};
-            const val=Object.assign({},cur,JSON.parse(JSON.stringify(msg.val)));
-            applyLocal(msg.p,val,true);
-          }else if(msg.op==='delete'){
-            applyLocal(msg.p,null,true);
-          }
-        });
-        conn.on('close',()=>peers.delete(conn));
-        conn.on('error',()=>peers.delete(conn));
+  /* --- host-side odpojený hráč: vlastní spojení se udržuje a opakuje, dokud nepřijde sync --- */
+  function stopLink(){
+    if(!link)return;
+    const L=link;link=null;L.stopped=true;clearTimeout(L.timer);
+    const c=L.conn,p=L.peer;L.conn=null;L.peer=null;
+    if(hostConn===c)hostConn=null;
+    try{c&&c.close()}catch(e){}
+    try{p&&p.destroy()}catch(e){}
+    if(peer===p)peer=null;
+  }
+  function openLink(code,onSync){
+    stopLink();
+    const L={code,stopped:false,peer:null,conn:null,timer:null,tries:0};
+    link=L;
+    const later=(fn,ms)=>{clearTimeout(L.timer);if(!L.stopped)L.timer=setTimeout(fn,ms)};
+    const backoff=()=>Math.min(5000,1200+L.tries*600);
+
+    const newPeer=()=>{
+      if(L.stopped)return;
+      const old=L.peer,oldConn=L.conn;L.peer=null;L.conn=null;
+      if(hostConn===oldConn)hostConn=null;
+      if(old){try{old.destroy()}catch(e){}}
+      let p;
+      try{p=new Peer(PEER_OPTS)}catch(e){L.tries++;later(newPeer,backoff());return}
+      L.peer=p;peer=p;
+      p.on('open',()=>{if(L.stopped||L.peer!==p)return;dial()});
+      p.on('error',err=>{
+        if(L.stopped||L.peer!==p)return;
+        L.tries++;
+        if(err&&err.type==='peer-unavailable')later(dial,backoff());   /* hostitel se ještě nezaregistroval */
+        else if(p.destroyed)later(newPeer,backoff());
       });
-      peer.on('error',()=>{render()});
-    }catch(e){}
+      p.on('disconnected',()=>{
+        if(L.stopped||L.peer!==p)return;
+        L.tries++;
+        later(()=>{
+          if(L.stopped||L.peer!==p)return;
+          try{if(p.destroyed)newPeer();else if(p.disconnected)p.reconnect()}catch(e){newPeer()}
+        },backoff());
+        rr();
+      });
+      p.on('close',()=>{if(L.stopped||L.peer!==p)return;L.tries++;later(newPeer,backoff());rr()});
+    };
+
+    const dial=()=>{
+      if(L.stopped||!L.peer||L.peer.destroyed)return;
+      if(L.peer.disconnected||!L.peer.open)return;                      /* po 'open' se zavolá znovu */
+      const prev=L.conn;L.conn=null;
+      if(hostConn===prev)hostConn=null;
+      try{prev&&prev.close()}catch(e){}
+      let c=null;
+      try{c=L.peer.connect('ps4-v4-'+code,{reliable:true})}catch(e){c=null}
+      if(!c){L.tries++;later(dial,backoff());return}
+      L.conn=c;hostConn=c;c._ok=false;
+      c.on('data',raw=>{
+        if(L.stopped||L.conn!==c)return;
+        let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
+        if(!msg)return;
+        if(msg.t==='sync'&&Array.isArray(msg.entries)){
+          msg.entries.forEach(([p,val])=>{emitDoc(p,val);writeLocal(p,val)});
+          if(msg.entries.some(([p])=>p==='games/'+code)){
+            c._ok=true;L.tries=0;clearTimeout(L.timer);
+            /* co jsem zapsal já a hostitel to nemá (zpráva se ztratila při výpadku), pošlu znovu */
+            const hostKeys=new Set(msg.entries.map(e=>e[0]));
+            for(const mp of mine){
+              if(hostKeys.has(mp))continue;
+              const v=readLocal(mp)??(store.get(mp)&&store.get(mp).data);
+              if(v!=null)outbox.set(mp,{t:'op',op:'set',p:mp,val:v});
+            }
+            flushOutbox();
+            onSync();
+            rr();
+          }else{L.tries++;later(dial,backoff())}
+        }else if(msg.t==='doc'){
+          emitDoc(msg.p,msg.val);writeLocal(msg.p,msg.val);
+        }
+      });
+      const redial=()=>{
+        if(L.stopped||L.conn!==c)return;
+        if(hostConn===c)hostConn=null;
+        L.tries++;later(dial,backoff());rr();
+      };
+      c.on('close',redial);c.on('error',redial);
+      later(()=>{if(!L.stopped&&L.conn===c&&!c._ok)dial()},12000);   /* spojení se nedokončilo → nový pokus */
+    };
+
+    L.restart=newPeer;L.redial=dial;
+    newPeer();
   }
 
   function joinRoom(code){
-    isHost=false;
-    const localGame=readLocal('games/'+code);
-    if(localGame){
-      emitDoc('games/'+code,localGame);
-      roomReady=true;roomFailed=false;
+    stopLink();stopHost();
+    const key='games/'+code,local=readLocal(key);
+    if(local&&local.host===UID){            /* jsem hostitel, jen jsem obnovil stránku */
+      emitDoc(key,local);
+      hostRoom(code);
       return Promise.resolve(true);
     }
+    const useLocal=()=>{emitDoc(key,local);roomReady=true;roomFailed=false;return true};
     if(typeof Peer==='undefined'){
+      if(local)return Promise.resolve(useLocal());
       roomFailed=true;
       return Promise.resolve(false);
     }
     roomReady=false;roomFailed=false;
     return new Promise(res=>{
       let settled=false;
-      const done=ok=>{if(settled)return;settled=true;clearTimeout(tmr);finishReady(ok);res(ok)};
-      const tmr=setTimeout(()=>done(false),7000);
-      readyWaiters.push(done);
-      try{
-        if(peer){try{peer.destroy()}catch(e){}}
-        peer=new Peer({debug:0});
-        peer.on('open',()=>{
-          const conn=peer.connect('ps4-v43-'+code,{reliable:true});
-          hostConn=conn;
-          conn.on('data',raw=>{
-            let msg;try{msg=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}
-            if(!msg)return;
-            if(msg.t==='sync'&&Array.isArray(msg.entries)){
-              msg.entries.forEach(([p,val])=>{emitDoc(p,val);writeLocal(p,val)});
-              done(msg.entries.some(([p])=>p==='games/'+code));
-            }else if(msg.t==='doc'){
-              emitDoc(msg.p,msg.val);
-              writeLocal(msg.p,msg.val);
-            }
-          });
-          conn.on('error',()=>done(false));
-          conn.on('close',()=>{if(!settled)done(false)});
-        });
-        peer.on('error',()=>done(false));
-      }catch(e){done(false)}
+      const done=(ok,cancel)=>{
+        if(settled)return;settled=true;clearTimeout(tmr);cancelJoin=null;
+        if(cancel){stopLink();return res(false)}
+        if(ok){roomReady=true;roomFailed=false}
+        else if(local){ok=useLocal()}                 /* lokální režim (stejný prohlížeč); spojení běží dál na pozadí */
+        else{stopLink();roomReady=false;roomFailed=true}
+        rr();res(ok);
+      };
+      const tmr=setTimeout(()=>done(false),local?4000:25000);
+      cancelJoin=()=>done(false,true);
+      openLink(code,()=>done(true));
     });
   }
+
+  function leave(){
+    if(cancelJoin)cancelJoin();
+    stopLink();stopHost();
+    outbox.clear();mine.clear();
+    roomReady=false;roomFailed=false;
+  }
+
+  const recover=()=>{
+    try{
+      if(isHost&&hostPeer){
+        if(hostPeer.destroyed)startHostPeer();
+        else if(hostPeer.disconnected)hostPeer.reconnect();
+      }
+      if(link&&!link.stopped){
+        const L=link;
+        if(L.peer&&L.peer.destroyed)L.restart();
+        else if(L.peer&&L.peer.disconnected)L.peer.reconnect();
+        else if(!L.conn||!L.conn.open)L.redial();
+      }
+    }catch(e){}
+  };
+  try{document.addEventListener('visibilitychange',()=>{if(!document.hidden)recover()})}catch(e){}
+  try{window.addEventListener('online',recover)}catch(e){}
 
   return{
     isFallback:true,
     hostRoom,
     joinRoom,
-    status(){return{isHost,roomReady,roomFailed,peerCount:peers.size,hasPeer:typeof Peer!=='undefined'}},
+    leave,
+    status(){return{isHost,roomReady,roomFailed,peerCount:peers.size,hasPeer:typeof Peer!=='undefined',hostOnline:!!(hostPeer&&hostPeer.open),linked:!!(hostConn&&hostConn.open)}},
     _doc(p){
       if(!store.has(p))store.set(p,{data:readLocal(p),subs:new Set()});
       const st=store.get(p);
@@ -829,17 +983,17 @@ function createHybridDB(){
         async set(v){
           const val=JSON.parse(JSON.stringify(v));
           applyLocal(p,val,true);
-          if(!isHost)sendToHost({t:'op',op:'set',p,val});
+          if(!isHost){mine.add(p);sendToHost({t:'op',op:'set',p,val})}
         },
         async update(v){
           const cur=(readLocal(p)??st.data)||{};
           const val=Object.assign({},cur,JSON.parse(JSON.stringify(v)));
           applyLocal(p,val,true);
-          if(!isHost)sendToHost({t:'op',op:'update',p,val});
+          if(!isHost){mine.add(p);sendToHost({t:'op',op:'update',p,val})}
         },
         async delete(){
           applyLocal(p,null,true);
-          if(!isHost)sendToHost({t:'op',op:'delete',p});
+          if(!isHost){mine.delete(p);sendToHost({t:'op',op:'delete',p})}
         },
         onSnapshot(fn){
           st.subs.add(fn);
@@ -916,6 +1070,7 @@ function copyInvite(){
 }
 
 function newGame(){
+  CONN_TOK++;unwatch();if(DB.leave)DB.leave();
   setHashCode('');
   G=null;CODE=null;GD=null;EP=null;PL=[];AS.m.clear();V='setup';NERR='';PV_LOCK=false;watching=0;COPIED=false;
   const pvEl=$('pv');if(pvEl)pvEl.innerHTML='';
@@ -931,21 +1086,26 @@ function ask(p,text,opts,peekCards=null){
  return new Promise(res=>{if(AS.m.has(k))return res(opts[AS.m.get(k)].v);G.fast=false;
   G.waits[k]={p,res:i=>res(opts[i].v)};if(p.local)G.prompt={k,text,opts,peekCards};render()})}
 const pick=i=>{if(!G||!G.prompt)return;PV_LOCK=false;const pvEl=$('pv');if(pvEl)pvEl.innerHTML='';AS.put(G.prompt.k,i)};
-function begin(){seed=CFG.seed;G={ps:CFG.seats.map((s,i)=>({i,name:esc(s.name||'Bot '+(i+1)),human:s.type==='h',local:s.type==='h'&&s.uid===UID,prof:s.prof,life:clampLife(CFG.startLife),tok:0,hand:[],draw:[],disc:[],dead:[],alive:true,revealed:0,cur:{},next:{},pl:null})),
- log:[],mem:CFG.seats.map(()=>new Set()),series:0,round:0,prompt:null,over:null,ak:0,waits:{},fast:AS.m.size>0,order:null,winTokens:CFG.winTokens||R.winTokens,maxSeries:CFG.maxSeries||R.maxSeries,startLife:clampLife(CFG.startLife),maxLife:clampLife(CFG.startLife)};V='game';render();run()}
+function begin(){seed=CFG.seed;const iL=CFG.startLife||R.startLife;G={ps:CFG.seats.map((s,i)=>({i,name:esc(s.name||'Bot '+(i+1)),human:s.type==='h',local:s.type==='h'&&s.uid===UID,prof:s.prof,life:iL,tok:0,hand:[],draw:[],disc:[],dead:[],alive:true,revealed:0,cur:{},next:{},pl:null})),
+ log:[],mem:CFG.seats.map(()=>new Set()),series:0,round:0,prompt:null,over:null,ak:0,waits:{},fast:AS.m.size>0,order:null,winTokens:CFG.winTokens||R.winTokens,maxSeries:CFG.maxSeries||R.maxSeries,startLife:iL,maxLife:iL};V='game';render();run()}
 async function undo(){const ks=[...AS.m.keys()];if(!ks.length)return;const k=Math.max(...ks);AS.m.delete(k);
  if(DB&&CODE){try{await DB.doc(`games/${CODE}/answers/a${k}`).delete();await DB.doc('games/'+CODE).update({epoch:(GD.epoch||0)+1})}catch(e){netErr(e)}}else begin()}
 function startSolo(){CODE=null;AS.m.clear();
- CFG={seed:Math.random()*1e9|0,startLife:clampLife(S.startLife),winTokens:S.winTokens,maxSeries:S.maxSeries,seats:[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>({type:'b',prof:p}))]};begin()}
-async function create(){CODE=Math.random().toString(36).slice(2,7);
+ CFG={seed:Math.random()*1e9|0,winTokens:S.winTokens,maxSeries:S.maxSeries,startLife:S.startLife,seats:[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>({type:'b',prof:p}))]};begin()}
+const genCode=()=>{const a='abcdefghjkmnpqrstuvwxyz23456789';let c='';for(let i=0;i<5;i++)c+=a[Math.floor(Math.random()*a.length)];return c};
+async function create(){CODE=genCode();AS.m.clear();CONN_TOK++;
  if(DB.hostRoom)DB.hostRoom(CODE);
  const seats=[{type:'h',uid:UID,name:S.name},...S.seats.slice(0,S.n-1).map(p=>p=='online'?{type:'h',uid:null}:{type:'b',prof:p})];
- try{await DB.doc('games/'+CODE).set({host:UID,seats,seed:Math.random()*1e9|0,startLife:clampLife(S.startLife),winTokens:S.winTokens,maxSeries:S.maxSeries,epoch:0,status:'lobby'});setHashCode(CODE);watch()}catch(e){netErr(e)}}
+ try{await DB.doc('games/'+CODE).set({host:UID,seats,seed:Math.random()*1e9|0,winTokens:S.winTokens,maxSeries:S.maxSeries,startLife:S.startLife,epoch:0,status:'lobby'});setHashCode(CODE);watch()}catch(e){netErr(e)}}
+let CONN_TOK=0;
 async function connectByCode(rawCode){
  const c=String(rawCode||'').replace(/^#/,'').trim().toLowerCase();
  if(!c)return;
+ const tok=++CONN_TOK;
+ unwatch();
  CODE=c;V='connecting';NERR='';render();
  if(DB.joinRoom)await DB.joinRoom(CODE);
+ if(tok!==CONN_TOK)return;
  try{
   const g=await DB.doc('games/'+CODE).get();
   if(!g.exists)V='nogame';
@@ -958,13 +1118,15 @@ async function join(){try{await DB.doc(`games/${CODE}/players/${UID}`).set({name
 async function startOnline(){const j=PL.filter(x=>x.id!==GD.host).sort((a,b)=>a.ts-b.ts);let n=0;
  const seats=GD.seats.map(s=>s.type==='h'&&!s.uid?(n<j.length?{type:'h',uid:j[n].id,name:j[n++].name}:s):s);
  try{await DB.doc('games/'+CODE).update({seats,status:'play'})}catch(e){netErr(e)}}
+let UNSUBS=[];
+function unwatch(){UNSUBS.forEach(f=>{try{if(typeof f==='function')f()}catch(e){}});UNSUBS=[];watching=0}
 function watch(){if(watching++)return;
- DB.collection(`games/${CODE}/players`).onSnapshot(s=>{PL=s.docs.map(d=>({id:d.id,...d.data()}));if(!G)render()},netErr);
- DB.collection(`games/${CODE}/answers`).onSnapshot(s=>{const m=new Map();s.docs.forEach(d=>{const x=d.data();m.set(x.k,x.i)});AS.m=m;poke()},netErr);
- DB.doc('games/'+CODE).onSnapshot(async s=>{if(!s.exists){V='nogame';return render()}GD=s.data();
+ UNSUBS.push(DB.collection(`games/${CODE}/players`).onSnapshot(s=>{PL=s.docs.map(d=>({id:d.id,...d.data()}));if(!G)render()},netErr));
+ UNSUBS.push(DB.collection(`games/${CODE}/answers`).onSnapshot(s=>{const m=new Map();s.docs.forEach(d=>{const x=d.data();m.set(x.k,x.i)});AS.m=m;poke()},netErr));
+ UNSUBS.push(DB.doc('games/'+CODE).onSnapshot(async s=>{if(!s.exists){V='nogame';return render()}GD=s.data();
   if(GD.status==='lobby'){V='lobby';return render()}
   if(!GD.seats.some(x=>x.uid===UID)){V='full';return render()}
-  if(!G||GD.epoch!==EP){EP=GD.epoch;CFG=GD;if(G){const r=await DB.collection(`games/${CODE}/answers`).get();AS.m=new Map(r.docs.map(d=>[d.data().k,d.data().i]))}begin()}},netErr)}
+  if(!G||GD.epoch!==EP){EP=GD.epoch;CFG=GD;if(G){const r=await DB.collection(`games/${CODE}/answers`).get();AS.m=new Map(r.docs.map(d=>[d.data().k,d.data().i]))}begin()}},netErr))}
 
 /* --- animace --- */
 const live=()=>G&&!G.fast&&spd()>0;
@@ -976,10 +1138,10 @@ const anim={
  async toDisc(bf){await Promise.all(Object.keys(bf).map(i=>this.fly(document.querySelector(`[data-disc="${i}"] .card:last-child`),bf[i],550)))},
  banner(h,t){const d=msAdj(2400);if(!live()||!d)return;const e=document.createElement('div');e.className='bn';e.innerHTML=`<b>${h}</b><br><span style="color:var(--fg-2)">${t}</span>`;const fx=$('fx');if(fx){fx.appendChild(e);setTimeout(()=>e.remove(),d)}},
  async hit(sh,t){const d=msAdj(500);if(!live()||!d)return;const a=document.querySelector(`.slot[data-p="${sh.i}"]`),b=document.querySelector(`.slot[data-p="${t.i}"]`);
+  this.banner(`${t.name} aktivuje ${dc(t).n} · ${CARDS[dc(t).n].name}`,CARDS[dc(t).n].text);
   a&&a.animate&&a.animate([{transform:'none'},{transform:'translateY(-10px) scale(1.05)'},{transform:'none'}],{duration:d});
   b&&b.animate&&b.animate([{transform:'none'},{transform:'rotate(-3deg)'},{transform:'none'}],{duration:d});
-  await sleep(600)},
- async effect(t){if(!live())return;this.banner(`${t.name} aktivuje ${dc(t).n} · ${CARDS[dc(t).n].name}`,CARDS[dc(t).n].text);await sleep(900)},
+  await sleep(1050)},
  float(p,t,c){const d=msAdj(1400);if(!live()||!d)return;const s=document.querySelector(`.slot[data-p="${p.i}"]`);if(!s)return;const r=s.getBoundingClientRect(),e=document.createElement('div');
   e.className='fl';e.textContent=t;e.style.cssText=`left:${r.left+r.width/2-24}px;top:${r.top}px;color:${c}`;const fx=$('fx');if(fx){fx.appendChild(e);
   if(e.animate)e.animate([{transform:'none',opacity:1},{transform:'translateY(-44px)',opacity:0}],{duration:d}).finished.then(()=>e.remove());else setTimeout(()=>e.remove(),d)}},
@@ -1022,8 +1184,7 @@ const fmtLogLine=m=>{
   const s=String(m);
   let cls='log-line';
   if(s.startsWith('===')||s.startsWith('—'))cls+=' hdr';
-  else if(s.includes('neztrácí'))cls+=' heal';
-  else if(s.includes('ztrácí')||s.includes('vyřazen')||s.includes('vylučuje')||s.includes('nepřežil'))cls+=' dmg';
+  else if(s.includes('ztrácí')||s.includes('vyřazen')||s.includes('vylučuje'))cls+=' dmg';
   else if(s.includes('léčí'))cls+=' heal';
   else if(s.includes('◈')||s.includes('Rewind'))cls+=' tok';
   return `<div class="${cls}">${esc(s)}</div>`;
@@ -1066,7 +1227,7 @@ function render(){
     ${err}
     <div class="setup-card">
       <div class="setup-header">
-        <div><h1>Online lobby</h1><p class="setup-sub">Kód místnosti: <b>${esc(CODE)}</b> · ${st.hasPeer?'WebRTC propojení připraveno':'Lokální režim prohlížeče'}</p></div>
+        <div><h1>Online lobby</h1><p class="setup-sub">Kód místnosti: <b>${esc(CODE)}</b> · ${!st.hasPeer?'Lokální režim prohlížeče (PeerJS se nenačetl)':host?(st.hostOnline?'WebRTC: hostitel je online':'WebRTC: připojuji k serveru…'):(st.linked?'WebRTC: spojeno s hostitelem':'WebRTC: obnovuji spojení s hostitelem…')}</p></div>
         <button onclick="newGame()">Zrušit místnost</button>
       </div>
       <div class="field">
@@ -1078,7 +1239,6 @@ function render(){
       </div>
       <p class="setup-sub" style="margin-top:6px">Pokud spoluhráč otevírá hru bez odkazu, stačí mu na úvodní obrazovce zadat kód místnosti: <b>${esc(CODE)}</b></p>
       <p style="margin:14px 0;font-size:13px">Připojení hráči: <b>${j.map(x=>esc(x.name)).join(', ')||'zatím nikdo'}</b> (potřeba ${need})</p>
-      <p class="setup-sub" style="margin:-6px 0 14px">Pravidla partie: <b>${clampLife(GD.startLife)} ❤</b> na začátku · cíl <b>${GD.winTokens||R.winTokens} ◈</b> · max. <b>${GD.maxSeries||R.maxSeries}</b> sérií</p>
       ${host?`<button class="primary" ${j.length<need?'disabled':''} onclick="startOnline()">Spustit hru</button>`:'<p class="setup-sub">Čeká se na spuštění hostitelem…</p>'}
     </div></div>`;
   }
@@ -1117,11 +1277,11 @@ function render(){
         <div class="field"><label>Počet hráčů</label>
           <select onchange="S.n=+this.value;render()">${[2,3,4].map(n=>`<option value=${n} ${n==S.n?'selected':''}>${n} hráči</option>`)}</select>
         </div>
-        <div class="field"><label>Životy na začátku (❤)</label>
-          <input type="number" min="1" max="99" step="1" inputmode="numeric" value="${S.startLife}" oninput="S.startLife=clampLife(this.value);const e=$('sl-out');if(e)e.textContent=S.startLife" onchange="this.value=S.startLife">
-        </div>
         <div class="field"><label>Cíl žetonů (◈)</label>
           <select onchange="S.winTokens=+this.value;render()">${[7,8,9].map(w=>`<option value=${w} ${w==S.winTokens?'selected':''}>${w} žetonů${w===8?' (doporučeno)':''}</option>`)}</select>
+        </div>
+        <div class="field"><label>Startovní životy (❤)</label>
+          <select onchange="S.startLife=+this.value;render()">${[5,6,8,10,12,15].map(hp=>`<option value=${hp} ${hp==S.startLife?'selected':''}>${hp} životů${hp===10?' (doporučeno)':''}</option>`).join('')}</select>
         </div>
         <div class="field"><label>Maximální délka</label>
           <select onchange="S.maxSeries=+this.value;render()">${[8,10,12,20].map(m=>`<option value=${m} ${m==S.maxSeries?'selected':''}>${m} sérií</option>`)}</select>
@@ -1144,7 +1304,7 @@ function render(){
         <button class="primary" onclick="S.seats.slice(0,S.n-1).includes('online')?create():startSolo()">
           ${S.seats.slice(0,S.n-1).includes('online')?'Vytvořit online místnost':'Začít hru'}
         </button>
-        <span class="setup-sub">Startovní životy: <b><span id="sl-out">${S.startLife}</span> ❤</b> · Startovní žetony: <b>1 ◈</b></span>
+        <span class="setup-sub">Startovní životy: <b>${S.startLife} ❤</b> · Startovní žetony: <b>1 ◈</b></span>
       </div>
 
       <div class="section-label" style="margin-top:22px;padding-top:14px;border-top:1px solid var(--bd-soft)">3. Připojit se k existující online místnosti</div>
@@ -1157,7 +1317,7 @@ function render(){
     <div class="rules-strip">
       <div class="rule-item"><b>1. Draft & Série</b><span>Nadraftuješ 8 karet. V každé sérii máš 4 na ruce a 4 v dobíracím balíčku (8 kol).</span></div>
       <div class="rule-item"><b>2. Souboj v aréně</b><span>Karty se seřadí od nejvyšší. Vyšší karta střílí na nejbližší nižší pod sebou.</span></div>
-      <div class="rule-item"><b>3. Efekt & Rewind (◈)</b><span>Zásah nejdřív ubere ❤; efekt své karty spustí jen ten, kdo přežil. Za 1 ◈ můžeš kartu vyměnit za horní odhoz.</span></div>
+      <div class="rule-item"><b>3. Efekt & Rewind (◈)</b><span>Zasažený hráč spustí efekt své karty. Za 1 ◈ můžeš kartu vyměnit za horní odhoz.</span></div>
     </div>
   </div>`;
  }
@@ -1185,7 +1345,6 @@ function render(){
   if(p.revealed||p.peekBy===me.i)mods.push('<span class="mod-badge">👁 Ruka odhalena</span>');
   if(p.cur&&p.cur.m4)mods.push('<span class="mod-badge">⚔ Odveta (+3 síla)</span>');
   if(p.cur&&p.cur.m7)mods.push('<span class="mod-badge">🎯 Volná síla</span>');
-  if(p.shield)mods.push('<span class="mod-badge">🛡 Štít (bez poškození)</span>');
   if(p.first)mods.push('<span class="mod-badge">👀 Hraje první</span>');
 
   return `<div class="player-card ${p.alive?'':'dead'} ${isMe?'me-board':''}">
@@ -1196,7 +1355,7 @@ function render(){
         ${mods.join('')}
       </div>
       <div class="p-stats">
-        <span class="stat-pill stat-hp">❤ ${p.life} / ${G.maxLife}</span>
+        <span class="stat-pill stat-hp">❤ ${p.life} / ${G.maxLife||R.maxLife}</span>
         <span class="stat-pill stat-tok">◈ ${p.tok} / ${wtGoal}</span>
       </div>
     </div>
